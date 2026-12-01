@@ -24,32 +24,47 @@
     <a class="card" href="job-lifecycle.html">
       <span class="no">1</span>
       <h3>잡이 뜨는 과정</h3>
-      <p class="kws"><span class="kw">제출</span><span class="kw">JobManager</span><span class="kw">잡 그래프</span><span class="kw">체이닝</span><span class="kw">서브태스크</span><span class="kw">슬롯</span><span class="kw">TaskManager</span><span class="kw">배치</span></p>
+      <p class="kws"><span class="kw">제출</span><span class="kw">JobManager</span><span class="kw">잡 그래프</span><span class="kw">체이닝</span><span class="kw">실행 그래프</span><span class="kw">서브태스크</span><span class="kw">슬롯</span><span class="kw">TaskManager</span></p>
     </a>
     <a class="card" href="dataflow.html">
       <span class="no">2</span>
       <h3>데이터 흐름</h3>
-      <p class="kws"><span class="kw">버퍼</span><span class="kw">이벤트 시간</span><span class="kw">워터마크</span><span class="kw">늦은 데이터</span><span class="kw">백프레셔</span></p>
+      <p class="kws"><span class="kw">버퍼</span><span class="kw">이벤트 시간</span><span class="kw">워터마크</span><span class="kw">늦은 데이터</span><span class="kw">idle</span><span class="kw">백프레셔</span><span class="kw">lag</span></p>
     </a>
     <a class="card" href="checkpoint.html">
       <span class="no">3</span>
       <h3>체크포인트와 장애 복구</h3>
-      <p class="kws"><span class="kw">배리어</span><span class="kw">체크포인트</span><span class="kw">정렬</span><span class="kw">비정렬</span><span class="kw">장애 복구</span><span class="kw">HA</span><span class="kw">세이브포인트</span></p>
+      <p class="kws"><span class="kw">배리어</span><span class="kw">체크포인트</span><span class="kw">정렬</span><span class="kw">비정렬</span><span class="kw">장애 복구</span><span class="kw">HA</span><span class="kw">세이브포인트</span><span class="kw">upgradeMode</span></p>
     </a>
     <a class="card" href="state-backend.html">
       <span class="no">4</span>
-      <h3>상태 백엔드와 캐싱</h3>
-      <p class="kws"><span class="kw">HashMap</span><span class="kw">RocksDB</span><span class="kw">LSM</span><span class="kw">컴팩션</span><span class="kw">블록 캐시</span><span class="kw">관리 메모리</span><span class="kw">증분 체크포인트</span></p>
+      <h3>상태 백엔드</h3>
+      <p class="kws"><span class="kw">상태 백엔드</span><span class="kw">현재 키</span><span class="kw">키 그룹</span><span class="kw">HashMap</span><span class="kw">RocksDB</span><span class="kw">체크포인트 저장소</span></p>
+    </a>
+    <a class="card" href="rocksdb-internals.html">
+      <span class="no">5</span>
+      <h3>RocksDB 안쪽</h3>
+      <p class="kws"><span class="kw">LSM</span><span class="kw">memtable</span><span class="kw">SST</span><span class="kw">컴팩션</span><span class="kw">블룸 필터</span><span class="kw">블록 캐시</span><span class="kw">증분 체크포인트</span></p>
+    </a>
+    <a class="card" href="resource.html">
+      <span class="no">6</span>
+      <h3>리소스 구조</h3>
+      <p class="kws"><span class="kw">JVM Heap</span><span class="kw">Off-heap</span><span class="kw">Managed Memory</span><span class="kw">Network Memory</span><span class="kw">Metaspace</span><span class="kw">슬롯</span><span class="kw">native</span></p>
+    </a>
+    <a class="card" href="memory-config.html">
+      <span class="no">7</span>
+      <h3>메모리 설정</h3>
+      <p class="kws"><span class="kw">process.size</span><span class="kw">계산 순서</span><span class="kw">Task Heap</span><span class="kw">Managed 비율</span><span class="kw">Network 비율</span><span class="kw">OOM</span><span class="kw">OOMKilled</span></p>
     </a>
     <a class="card" href="join.html">
-      <span class="no">5</span>
+      <span class="no">8</span>
       <h3>조인과 상태</h3>
-      <p class="kws"><span class="kw">일반 조인</span><span class="kw">구간 조인</span><span class="kw">윈도우 조인</span><span class="kw">temporal</span><span class="kw">lookup</span><span class="kw">TTL</span><span class="kw">핫 키</span></p>
+      <p class="kws"><span class="kw">일반 조인</span><span class="kw">구간 조인</span><span class="kw">윈도우 조인</span><span class="kw">temporal</span><span class="kw">lookup</span><span class="kw">TTL</span><span class="kw">워터마크</span><span class="kw">핫 키</span></p>
     </a>
     <a class="card" href="sink-exactly-once.html">
-      <span class="no">6</span>
+      <span class="no">9</span>
       <h3>싱크의 exactly-once</h3>
-      <p class="kws"><span class="kw">트랜잭션</span><span class="kw">2단계 커밋</span><span class="kw">사전 커밋</span><span class="kw">롤백</span><span class="kw">read_committed</span><span class="kw">멱등 싱크</span></p>
+      <p class="kws"><span class="kw">트랜잭션</span><span class="kw">2단계 커밋</span><span class="kw">사전 커밋</span><span class="kw">롤백</span><span class="kw">멱등 커밋</span><span class="kw">read_committed</span><span class="kw">멱등 싱크</span></p>
     </a>
   </div>
 </main>

@@ -13,13 +13,14 @@
 - 영역 묶음: 점선 영역 안에 상자들 (s.zone)        → tools/figures_flink_lifecycle.py (overview)
 - 작은 패널: 한 현상만 보여 주는 작은 그림          → tools/figures_flink_join.py (fig_bn_*)
 """
-from svgkit import V, Svg  # noqa: F401
+from svgkit import V, Svg, chip, legend  # noqa: F401
 
+# chip(s, x, y, w, label, 채움, 테두리): 글자가 가운데 놓인 상자
+# s.zone([(x, y, w, h), ...], 제목, 채움): 점선 영역. 반투명 채움이라 반드시 안쪽 상자보다 먼저 그린다 (나중에 그리면 상자가 흐려진다)
+#   영역 제목과 배지가 겹치면 top= 으로 영역 위쪽을 올린다
+# legend(s, [(라벨, 채움, 테두리), ...]): 그림 아래 범례
+# 그림 폭은 760 이하 (본문 폭). 글자는 12 이상
 
-def chip(s, x, y, w, label, fill="panel", stroke="line", tcolor="ink", h=30, size=12.5, weight=700, dash=None):
-    """글자가 가운데 놓인 상자. 대부분의 그림은 이것과 화살표 · 배지로 충분하다."""
-    s.rect(x, y, w, h, fill, stroke, 1.4, 7, dash)
-    s.text(x + w / 2, y + h / 2 + size * 0.38, label, size, tcolor, weight, "middle")
 
 
 # ------------------------------------------------------------- 예시: 왼쪽 → 오른쪽 흐름 + 번호 배지

@@ -1,284 +1,357 @@
 <!--
 title: Flink 잡이 뜨는 과정
-description: Flink Kubernetes Operator 기준으로 잡 제출부터 서브태스크 배치까지 정리
-lead: Flink Kubernetes Operator와 application 모드를 기준으로, 잡을 제출해서 서브태스크가 TaskManager에 배치되기까지를 순서대로 따라간다.
+description: Flink Kubernetes Operator의 application 모드에서 잡 제출부터 서브태스크가 슬롯에서 돌기까지
+lead: FlinkDeployment를 적용한 뒤 JobManager가 잡을 계획하고, TaskManager를 띄워 서브태스크를 슬롯에 놓기까지를 순서대로 따라간다 (Flink 2.2 · Flink Kubernetes Operator 1.13 기준).
 -->
 
     <section class="chapter">
       <h2>전체 지도</h2>
-      <!--fig:overview-->
-      <div class="table-wrap"><table class="grouped">
-        <tr><th>영역</th><th>구성 요소</th><th>하는 일</th></tr>
-        <tr><td class="zone">배포 · 관리</td><td>Flink Operator</td><td><ul><li>FlinkDeployment를 보고 JM 파드 생성</li><li>재배포 · 업그레이드 관리</li></ul></td></tr>
-        <tr><td class="zone" rowspan="5">Flink 클러스터</td><td>JobManager (JM)</td><td><ul><li>잡 하나를 지휘</li><li>데이터는 처리하지 않음</li><li>아래 세 구성 요소를 담은 파드</li></ul></td></tr>
-        <tr><td class="child">Dispatcher</td><td><ul><li>잡 접수</li><li>웹 UI · REST</li></ul></td></tr>
-        <tr><td class="child">ResourceManager</td><td><ul><li>슬롯과 TM 관리</li><li>쿠버네티스에 TM 파드 요청</li></ul></td></tr>
-        <tr><td class="child">JobMaster</td><td><ul><li>실행 계획</li><li>서브태스크 배치</li><li>장애 처리</li><li>체크포인트 지휘</li></ul></td></tr>
-        <tr><td>TaskManager (TM)</td><td><ul><li>서브태스크를 슬롯에 담아 실행하는 워커</li><li>파드 하나</li></ul></td></tr>
-        <tr><td class="zone" rowspan="4">외부 시스템</td><td>소스</td><td><ul><li>Flink가 데이터를 읽어 오는 곳</li><li>예: Kafka, DB 변경 로그(CDC), 파일</li></ul></td></tr>
-        <tr><td>싱크</td><td><ul><li>Flink가 결과를 쓰는 곳</li><li>예: 레이크하우스 테이블, Kafka, DB</li></ul></td></tr>
-        <tr><td>상태 저장소</td><td><ul><li>체크포인트(상태 사본)와 HA 정보를 두는 곳</li><li>예: S3, HDFS</li></ul></td></tr>
-        <tr><td>쿠버네티스 API</td><td><ul><li>JM · TM 파드를 만들고 지우는 창구</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>제출</h2>
-      <!--fig:submit-->
-      <ol>
-        <li><b>FlinkDeployment 적용</b>
-          <ul>
-            <li>사용자가 잡 정의를 쿠버네티스에 적용</li>
-            <li>담는 것: 잡 jar · 병렬도 · 자원 · 설정</li>
-          </ul></li>
-        <li><b>JM 리소스 생성</b>
-          <ul>
-            <li>Operator가 쿠버네티스에 아래 리소스를 만듦</li>
-          </ul>
-          <div class="table-wrap"><table>
-            <tr><th>리소스</th><th>용도</th></tr>
-            <tr><td>Deployment → JM 파드</td><td><ul><li>JobManager 프로세스 실행</li></ul></td></tr>
-            <tr><td>Service <code>&lt;이름&gt;-rest</code></td><td><ul><li>웹 UI · REST API (8081)</li><li>사용자 접속</li><li>Operator가 잡 상태 조회 · 세이브포인트 지시</li></ul></td></tr>
-            <tr><td>Service <code>&lt;이름&gt;</code></td><td><ul><li>JM 내부 통신 (RPC 6123, blob 6124)</li><li>파드 IP가 바뀌어도 TM이 JM을 찾는 고정 주소</li></ul></td></tr>
-            <tr><td>ConfigMap</td><td><ul><li><code>flink-conf</code>와 로그 설정</li><li>JM · TM이 같은 설정으로 뜨게 함</li></ul></td></tr>
-          </table></div>
-        </li>
-        <li><b>JM 시작</b>
-          <ul>
-            <li>JM 파드가 뜨면 잡을 받아 실행 준비를 함 (<a href="#c3">JM 파드가 뜨면서 하는 일</a>)</li>
-          </ul></li>
-        <li><b>HA 기록 (HA를 켠 경우)</b>
-          <ul>
-            <li>Operator가 아니라 JM이 HA용 ConfigMap을 직접 만듦</li>
-            <li>ConfigMap에는 위치만 기록
-              <ul>
-                <li>지금 리더인 JM</li>
-                <li>잡 그래프 · 완료된 체크포인트가 있는 위치</li>
-              </ul></li>
-            <li>실제 데이터는 S3 같은 저장소에 둠 (<code>high-availability.storageDir</code>)</li>
-            <li>JM이 죽으면 새 JM이 이 ConfigMap을 읽고 이어 감 (<a href="checkpoint.html#c5">장애와 복구</a>)</li>
-          </ul></li>
-      </ol>
-      <div class="note"><ul><li>TM은 Operator가 만드는 게 아니라 JM 안에서 ResourceManager가 직접 생성한다</li></ul></div>
-    </section>
-
-    <section class="chapter">
-      <h2>JM 파드가 뜨면서 하는 일</h2>
-      <!--fig:jm-sequence-->
-      <ol>
-        <li><b>JM 파드 시작</b>
-          <ul>
-            <li>Dispatcher와 ResourceManager가 뜬다</li>
-            <li>이 시점에 TM은 0개다</li>
-          </ul></li>
-        <li><b>Dispatcher</b>가 사용자 <code>main()</code>을 실행해 <a href="#c4">잡 그래프</a>를 얻는다.</li>
-        <li><b>Dispatcher</b>가 이 잡을 맡을 <b>JobMaster</b>를 만들고 잡 그래프를 넘긴다.</li>
-        <li><b>JobMaster</b>가 잡 그래프를 <a href="#c5">병렬도만큼 펼쳐</a> "슬롯 4개 필요"를 계산하고, ResourceManager에 슬롯을 요청한다.</li>
-        <li><b>ResourceManager</b>는 빈 슬롯이 없으니 쿠버네티스에 <a href="#c6">TM 파드 2개를 요청</a>한다.</li>
-        <li><b>TM</b>이 떠서 ResourceManager에 등록하고, 자기 슬롯 수를 보고한다.</li>
-        <li><b>ResourceManager</b>가 이 슬롯을 요청한 JobMaster를 알려 주면, <b>TM</b>이 JobMaster에 슬롯을 직접 제공한다.</li>
-        <li><b>JobMaster</b>가 받은 슬롯에 <a href="#c7">서브태스크를 배포</a>하고, TM이 스레드로 실행한다.</li>
-      </ol>
+      <h3>JobManager와 TaskManager</h3>
       <div class="table-wrap"><table>
-        <tr><th>구성 요소</th><th>한 줄 역할</th><th>하는 일</th></tr>
-        <tr><td>Dispatcher</td><td>접수 창구</td><td><ul><li>잡 접수 (application 모드에서는 <code>main()</code> 실행)</li><li>잡을 맡을 JobMaster 생성 (session 모드는 잡마다 하나씩)</li><li>웹 UI · REST 제공</li><li>끝난 잡 기록 보관</li></ul></td></tr>
-        <tr><td>JobMaster</td><td>잡 하나의 감독</td><td><ul><li>실행 그래프 생성</li><li>슬롯 요청 · 수령</li><li>서브태스크 배포와 상태 추적</li><li>실패 시 재시작</li><li>체크포인트 지휘</li><li>잡(잡 그래프) 하나당 하나 — 서브태스크마다가 아님</li></ul></td></tr>
-        <tr><td>ResourceManager</td><td>자원 장부 관리자</td><td><ul><li>TM 등록 · heartbeat</li><li>빈 슬롯 장부 관리</li><li>슬롯 요청에 빈 슬롯 배정</li><li>모자라면 TM 파드 요청</li><li>오래 노는 TM 반납</li></ul></td></tr>
+        <tr><th></th><th>JobManager (JM)</th><th>TaskManager (TM)</th></tr>
+        <tr><td>하는 일</td><td><ul><li>잡 하나를 지휘</li><li>데이터는 처리하지 않음</li></ul></td><td><ul><li>잡의 연산을 실행하는 워커</li><li>데이터를 처리하고 주고받음</li></ul></td></tr>
+        <tr><td>파드</td><td><ul><li>JM 파드 하나</li><li>안에 구성 요소 셋</li></ul></td><td><ul><li>TM 하나 = 파드 하나</li></ul></td></tr>
+        <tr><td>application 모드</td><td><ul><li>애플리케이션 하나에 전용 클러스터 하나</li><li>사용자 <code>main()</code>을 JM에서 실행</li></ul></td><td><ul><li>그 잡만 실행</li></ul></td></tr>
+        <tr><td>띄우는 쪽</td><td><ul><li>Flink Operator (쿠버네티스 컨트롤러)</li></ul></td><td><ul><li>native 모드(기본): JM이 쿠버네티스 API로 요청</li><li>standalone 모드: Operator가 띄움</li></ul></td></tr>
       </table></div>
+      <h3>뜨는 순서</h3>
+      <!--fig:v2-lifecycle-overview-->
+      <ol>
+        <li><b>제출</b>
+          <ul>
+            <li>Operator가 JM 파드를 띄운다 (<a href="#c2">제출</a>)</li>
+            <li>Operator: Flink 클러스터를 띄우고 관리하는 쿠버네티스 컨트롤러</li>
+          </ul></li>
+        <li><b>계획</b>
+          <ul>
+            <li>JM이 사용자 코드를 <a href="#c3">잡 그래프</a>와 <a href="#c5">실행 그래프</a>로 바꾼다</li>
+          </ul></li>
+        <li><b>자원 확보</b>
+          <ul>
+            <li>JM이 필요한 만큼 쿠버네티스에 TM 파드를 요청한다 (<a href="#c7">자원 확보</a>, native 모드)</li>
+          </ul></li>
+        <li><b>배치</b>
+          <ul>
+            <li>JM이 TM의 <a href="#c6">슬롯</a>에 일을 나눠 준다 (<a href="#c8">배치</a>)</li>
+          </ul></li>
+      </ol>
+      <div class="sum"><ul><li>JM이 먼저 뜨고, native 모드에서는 TM이 JM이 잡을 계획한 뒤에 필요한 만큼 뜬다</li><li>잡 설정(FlinkDeployment)을 적용하면 무엇이 생기는가가 남는다</li></ul></div>
     </section>
 
     <section class="chapter">
-      <h2 data-toc="코드 → 잡 그래프">코드가 잡 그래프가 되기까지</h2>
-      <!--fig:jobgraph-->
+      <h2 data-toc="제출">제출: JM 파드가 뜨기까지</h2>
+      <h3>FlinkDeployment</h3>
+      <ul>
+        <li>Operator가 읽는 쿠버네티스 리소스</li>
+        <li>application 모드에서는 FlinkDeployment 하나가 잡 하나다</li>
+        <li>Flink Operator가 FlinkDeployment를 보고 JM을 띄운다</li>
+        <li>재배포 · 업그레이드도 Operator가 관리한다</li>
+        <li>잡 jar · 자원 · Flink 설정을 담는다</li>
+        <li>HA: JM이 죽어도 새 JM이 이어받게 하는 설정 (<code>high-availability.type</code>으로 켬)</li>
+      </ul>
+      <h3>제출 순서</h3>
+      <!--fig:v2-lifecycle-submit-->
+      <div class="table-wrap"><table>
+        <tr><th>단계</th><th>누가</th><th>하는 일</th></tr>
+        <tr><td>① 적용</td><td>사용자</td><td><ul><li>FlinkDeployment를 쿠버네티스에 적용</li></ul></td></tr>
+        <tr><td>② JM 리소스</td><td>Operator</td><td><ul><li>JM용 Deployment · Service · ConfigMap 생성</li></ul></td></tr>
+        <tr><td>③ JM 시작</td><td>JM</td><td><ul><li>Dispatcher(JM 안에서 잡을 받는 구성 요소)가 뜸</li><li>Dispatcher가 사용자 <code>main()</code>을 실행 (<a href="#c3">다음 장</a>)</li><li>TM은 아직 0개</li></ul></td></tr>
+        <tr><td>④ HA 기록</td><td>JM</td><td><ul><li>HA를 켠 경우만 (그림의 점선)</li><li>쿠버네티스 API로 HA ConfigMap을 직접 만듦</li><li>데이터는 상태 저장소에 씀</li></ul></td></tr>
+      </table></div>
+      <h3>JM 리소스 (Flink 2.2 native 모드)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>리소스 (<code>&lt;이름&gt;</code> = FlinkDeployment 이름)</th><th>용도</th></tr>
+        <tr><td>Deployment → JM 파드</td><td><ul><li>JobManager 프로세스 실행</li></ul></td></tr>
+        <tr><td>Service <code>&lt;이름&gt;-rest</code></td><td><ul><li>웹 UI · REST API (8081)</li><li>Dispatcher가 맡음 (끝난 잡 기록 포함)</li><li>Operator가 잡 상태 조회 · <a href="../flink/checkpoint.html#c8">세이브포인트</a> 지시</li></ul></td></tr>
+        <tr><td>Service <code>&lt;이름&gt;</code></td><td><ul><li>JM 내부 통신 (RPC 6123 · 파일 전송용 blob 6124)</li><li>TM이 JM을 찾는 고정 주소</li><li>HA를 끈 경우만 생성</li></ul></td></tr>
+        <tr><td>ConfigMap <code>flink-config-&lt;이름&gt;</code></td><td><ul><li><code>config.yaml</code>과 로그 설정</li><li>JM · TM이 같은 설정으로 뜨게 함</li></ul></td></tr>
+      </table></div>
+      <h3>HA ConfigMap</h3>
+      <ul>
+        <li>클러스터용: <code>&lt;이름&gt;-cluster-config-map</code></li>
+        <li>잡용: <code>&lt;이름&gt;-&lt;jobId&gt;-config-map</code> (jobId: Flink가 잡마다 붙이는 ID)</li>
+        <li>리더 JM 주소와 저장 위치 같은 포인터만 적는다</li>
+        <li>실제 데이터는 <code>high-availability.storageDir</code>(그림의 상태 저장소)에 둔다</li>
+        <li><a href="../flink/checkpoint.html">체크포인트</a>(장애 뒤 복원용 사본)도 이런 저장소(S3 · HDFS 등)에 둔다</li>
+        <li>HA를 켜면 TM은 이 ConfigMap에서 JM 주소를 찾는다</li>
+        <li>JM이 죽으면 새 JM이 읽고 이어 간다 (<a href="../flink/checkpoint.html#c6">장애와 복구</a>)</li>
+      </ul>
+      <div class="sum"><ul><li>native 모드에서 Operator는 JM 파드와 그 주변 리소스만 만들고, JM 파드가 떠서 <code>main()</code>을 실행한다</li><li>사용자 코드는 무엇이고 <code>main()</code>이 그것을 무엇으로 바꾸는가가 남는다</li></ul></div>
+      <div class="warn"><ul><li>native 모드에서 TM 파드는 Operator가 만들지 않는다</li><li>JM이 필요한 TM 수를 정한 뒤 직접 요청한다 (<a href="#c7">자원 확보</a>)</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="잡 그래프">코드가 잡 그래프가 되기까지</h2>
+      <!--fig:v2-lifecycle-code-->
+      <h3>연산자와 예시 잡</h3>
+      <ul>
+        <li><b>연산자</b>
+          <ul>
+            <li>소스(읽어 옴) · 변환 · 집계 · 싱크(결과를 씀) 같은 처리 단계</li>
+            <li>DataStream · SQL 코드는 연산자의 연결이다</li>
+            <li>소스 예: Kafka · DB 변경 로그(CDC) · 파일</li>
+            <li>싱크 예: 레이크하우스 테이블 · Kafka · DB</li>
+          </ul></li>
+        <li><b>예시 잡</b>
+          <ul>
+            <li>소스 → A → B → keyBy → C(키별 집계) → 싱크 (keyBy는 <a href="#c4">체이닝</a>에서)</li>
+            <li>병렬도: 연산자 하나를 몇 벌 복제해 돌리나</li>
+            <li>예시 병렬도: 기본 4, 소스 · A · B만 2로 지정</li>
+          </ul></li>
+      </ul>
+      <h3>잡 그래프와 JobMaster</h3>
       <ol>
-        <li><b>사용자 코드</b>
+        <li><b>잡 그래프 (JobGraph)</b>
           <ul>
-            <li>DataStream · SQL 코드는 연산자들의 연결</li>
-            <li>소스, 변환, 집계, 싱크가 각각 연산자</li>
+            <li>Dispatcher가 <code>main()</code>을 실행해 얻는 연산자와 연결의 그래프</li>
+            <li>만들 때 이어진 연산자를 묶는다 (<a href="#c4">다음 장</a>)</li>
           </ul></li>
-        <li><b>잡 그래프 만들기</b>
+        <li><b>JobMaster</b>
           <ul>
-            <li>application 모드에서는 JM 안에서 Dispatcher가 사용자 <code>main()</code>을 실행해 <b>잡 그래프(JobGraph)</b>를 만듦</li>
-          </ul></li>
-        <li><b>체이닝 결정</b>
-          <ul>
-            <li>묶임 — 바로 이어지고(forward) 병렬도가 같은 연산자는 한 태스크로, 한 스레드에서 돎</li>
-            <li>forward — 0번 → 0번, 1번 → 1번으로 그대로 이어져 묶을 수 있음 (오른쪽 그림)</li>
-            <li>keyBy — 키마다 갈 서브태스크가 달라 엇갈려 보내야 하므로 끊김</li>
-            <li>그 밖에 끊기는 경우
-              <ul>
-                <li>rebalance · broadcast 같은 재분배</li>
-                <li>병렬도가 다름</li>
-                <li>입력이 둘인 연산자 (조인 등)</li>
-                <li>직접 끊음 (<code>disableChaining()</code> 등)</li>
-              </ul></li>
-          </ul></li>
-        <li><b>결과</b>
-          <ul>
-            <li>태스크 2개</li>
-            <li>실행할 때는 태스크마다 병렬도만큼 복제됨 (<a href="#c5">실행 계획</a>)</li>
-            <li>잡 그래프는 JobMaster에 넘어감</li>
+            <li>Dispatcher가 잡마다 하나 만드는 JM 안 구성 요소</li>
+            <li>잡 그래프를 받아 배치 · 실패 시 재시작 · 체크포인트를 지휘한다</li>
           </ul></li>
       </ol>
+      <div class="sum"><ul><li><code>main()</code>이 만든 잡 그래프가 잡마다 하나인 JobMaster에 넘어간다</li><li>잡 그래프를 만들 때 이어진 연산자가 어떻게 묶이는가가 남는다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="체이닝">체이닝: 연산자를 태스크로 묶기</h2>
+      <!--fig:v2-lifecycle-jobgraph-->
+      <h3>체이닝과 태스크</h3>
+      <ul>
+        <li><b>체이닝</b>
+          <ul>
+            <li>이어진 연산자를 한 스레드에서 돌게 묶는 것</li>
+            <li>태스크: 체이닝으로 묶인 연산자 묶음</li>
+            <li>예시 잡은 태스크 2개 (소스 · A · B / C · 싱크)</li>
+          </ul></li>
+        <li><b>묶이는 조건</b>
+          <ul>
+            <li>forward로 이어지고 병렬도가 같고, 아래 끊기는 경우가 없다</li>
+            <li>forward: 앞 연산자의 i번째 복제본이 뒤 연산자의 i번째에게만 보내는 연결</li>
+            <li>keyBy: 같은 키를 늘 같은 복제본으로 보내는 재분배라 모든 복제본끼리 이어짐</li>
+          </ul></li>
+        <li><b>끊기는 경우</b>
+          <ul>
+            <li>keyBy · rebalance(돌아가며 나눠 보냄) · broadcast(모두에게 보냄)</li>
+            <li>병렬도가 다름</li>
+            <li>입력이 둘인 연산자 (조인 등)</li>
+            <li>직접 끊음 (아래 체이닝 조절 표)</li>
+          </ul></li>
+      </ul>
+      <h3>묶음과 끊음</h3>
       <div class="table-wrap"><table>
-        <tr><th>체이닝</th><th>장점</th><th>단점</th></tr>
-        <tr><td>묶음</td><td><ul><li>직렬화 · 버퍼 없이 함수 호출로 전달</li><li>지연 작음</li></ul></td><td><ul><li>한 스레드라 코어 하나를 나눠 씀</li><li>누가 느린지 지표로 안 보임</li></ul></td></tr>
-        <tr><td>끊음</td><td><ul><li>연산자별 병렬도</li><li>연산자별 지표</li></ul></td><td><ul><li>직렬화 · 버퍼 비용</li></ul></td></tr>
+        <tr><th></th><th>묶음</th><th>끊음</th></tr>
+        <tr><td>레코드 전달</td><td><ul><li>다음 연산자를 메서드 호출로 부름</li><li>스레드 사이 넘김 · 버퍼링 없음</li><li>지연이 작음</li></ul></td><td><ul><li>직렬화해 버퍼에 담아 보냄</li></ul></td></tr>
+        <tr><td>스레드</td><td><ul><li>한 스레드라 코어 하나를 나눠 씀</li></ul></td><td><ul><li>체인마다 따로</li></ul></td></tr>
+        <tr><td>병렬도</td><td><ul><li>체인 전체가 같음</li></ul></td><td><ul><li>연산자별로 달리 줄 수 있음</li></ul></td></tr>
+        <tr><td>지표</td><td><ul><li>태스크 단위라 누가 느린지 안 보임</li></ul></td><td><ul><li>연산자별 지표</li></ul></td></tr>
+        <tr><td>쓰는 때</td><td><ul><li>기본</li></ul></td><td><ul><li>무거운 연산자만 병렬도를 달리할 때</li><li>병목을 지표로 나눠 볼 때</li></ul></td></tr>
       </table></div>
       <h3>체이닝 조절</h3>
       <div class="table-wrap"><table>
         <tr><th>방법</th><th>범위</th><th>효과</th></tr>
-        <tr><td><code>pipeline.operator-chaining.enabled: false</code></td><td>잡 전체</td><td>체이닝을 끔</td></tr>
+        <tr><td><code>pipeline.operator-chaining.enabled: false</code></td><td><ul><li>잡 전체</li><li>SQL 잡은 이것만</li></ul></td><td>체이닝을 끔</td></tr>
         <tr><td><code>.disableChaining()</code></td><td>연산자 하나</td><td>앞뒤와 모두 끊음</td></tr>
         <tr><td><code>.startNewChain()</code></td><td>연산자 하나</td><td>여기서부터 새 체인</td></tr>
-        <tr><td><code>.slotSharingGroup("이름")</code></td><td>연산자 묶음</td><td>그룹이 달라 끊김</td></tr>
+        <tr><td><code>.slotSharingGroup("이름")</code></td><td>group(슬롯 공유 묶음)</td><td><a href="#c6">group</a>이 다르면 끊김</td></tr>
       </table></div>
-      <ul class="figcap"><li>SQL 잡은 연산자 단위 지정이 없고 잡 전체 설정만 쓴다</li><li>보통 무거운 연산자만 병렬도를 달리하거나, 병목을 지표로 나눠 볼 때 끊는다</li></ul>
+      <div class="sum"><ul><li>잡 그래프는 체이닝으로 묶인 태스크의 연결이고, 예시는 태스크 2개가 된다</li><li>태스크를 병렬도만큼 어떻게 펼치는가가 남는다</li></ul></div>
+      <div class="warn"><ul><li>체이닝을 잡 전체에서 끄면 모든 연산자 사이가 직렬화 · 버퍼 전달로 바뀐다</li></ul></div>
     </section>
 
     <section class="chapter">
-      <h2 data-toc="실행 계획">실행 계획: 서브태스크로 펼치기</h2>
-      <!--fig:execgraph-->
+      <h2 data-toc="실행 그래프">실행 그래프: 서브태스크로 펼치기</h2>
+      <!--fig:v2-lifecycle-execgraph-->
       <ul>
-        <li><b>실행 그래프</b>
-          <ul>
-            <li>JobMaster가 잡 그래프를 병렬도만큼 펼쳐 <b>실행 그래프(ExecutionGraph)</b>를 만듦</li>
-          </ul></li>
         <li><b>서브태스크</b>
           <ul>
-            <li>실행 단위</li>
-            <li>태스크 하나가 병렬도만큼 서브태스크로 복제됨</li>
+            <li>태스크의 복제본 하나 = 실행 단위</li>
+          </ul></li>
+        <li><b>실행 그래프 (ExecutionGraph)</b>
+          <ul>
+            <li>JobMaster가 잡 그래프의 태스크를 병렬도만큼 서브태스크로 펼친 것</li>
+            <li>예: 소스 · A · B 2개 + C · 싱크 4개 = 서브태스크 6개</li>
           </ul></li>
         <li><b>키 그룹</b>
           <ul>
-            <li>keyBy 뒤 연산자는 키 그룹을 범위로 나눠 서브태스크마다 맡김</li>
-            <li>키 그룹 = <code>해시(키) % max-parallelism</code> (예: 128)</li>
-            <li>같은 키는 항상 같은 키 그룹 → 같은 서브태스크로 감</li>
-            <li>병렬도를 바꾸면 키 그룹 범위만 다시 나눔</li>
+            <li>keyBy 키를 나눠 담는 칸 (칸 수 = max-parallelism, 병렬도 4면 기본 128)</li>
+            <li>키 그룹 번호 = <code>murmurHash(key.hashCode()) % max-parallelism</code></li>
+            <li>keyBy 뒤 서브태스크는 이어진 키 그룹 범위를 맡는다 (예: 128 ÷ 4 = 32개씩)</li>
+            <li>같은 키는 늘 같은 키 그룹 → 같은 서브태스크로 간다</li>
           </ul></li>
       </ul>
+      <div class="sum"><ul><li>실행 그래프는 서브태스크 6개이고, keyBy 뒤 서브태스크 4개가 키 그룹을 32개씩 맡는다</li><li>서브태스크 6개를 어디에 담는가가 남는다</li></ul></div>
+      <div class="warn"><ul><li>병렬도를 바꾸면 키 그룹 범위만 다시 나눈다</li><li>max-parallelism은 병렬도의 상한이다</li></ul></div>
     </section>
 
     <section class="chapter">
-      <h2 data-toc="자원 확보">자원 확보: 슬롯과 TM</h2>
-      <div class="note"><b>왜 TM이 잡 그래프 다음에 뜨나</b>
-        <ul>
-          <li><b>application 모드</b>
-          <ul>
-            <li>TM 0개로 시작.
-          <ul>
-            <li>필요한 슬롯 수가 나와야 TM 개수를 정할 수 있음</li>
-          </ul></li>
-          </ul></li>
-          <li><b>session 모드 · standalone</b>
-          <ul>
-            <li>TM을 미리 띄워 두고, 잡이 오면 빈 슬롯에 배치</li>
-          </ul></li>
-        </ul></div>
-      <!--fig:resources-->
-      <div class="formula">필요한 슬롯 = 가장 큰 병렬도 &nbsp;→&nbsp; TM 수 = 필요한 슬롯 ÷ TM당 슬롯 (올림)</div>
-      <ol>
-        <li><b>JobMaster → ResourceManager: 슬롯 4개 요청</b>
-          <ul>
-            <li>슬롯 하나에 태스크별 서브태스크가 하나씩 같이 들어간다 (slot sharing)</li>
-            <li>그래서 서브태스크 총수(6)가 아니라 <b>가장 큰 병렬도(4)</b>만큼 필요</li>
-          </ul></li>
-        <li><b>ResourceManager → 쿠버네티스: TM 파드 2개 요청</b>
-          <ul>
-            <li>빈 슬롯이 없으니 TM을 새로 띄운다</li>
-            <li>TM당 슬롯 = <code>taskmanager.numberOfTaskSlots</code> (여기선 2) → ⌈4 ÷ 2⌉ = 2개</li>
-          </ul></li>
-        <li><b>쿠버네티스: TM 파드 생성</b></li>
-        <li><b>TM → ResourceManager: 슬롯 2개씩 등록</b>
-          <ul>
-            <li>빈 슬롯 4개가 준비됨 → 다음 장에서 JobMaster가 서브태스크를 배치</li>
-          </ul></li>
-      </ol>
-      <h3>TM ⊃ 슬롯 ⊃ 서브태스크</h3>
-      <!--fig:relation-->
+      <h2 data-toc="슬롯">슬롯: 서브태스크를 담는 자리</h2>
+      <!--fig:v2-lifecycle-relation-->
       <ul>
-        <li><b>TM</b>은 파드 하나, JVM 프로세스 하나다.
+        <li><b>TaskManager</b>
           <ul>
-            <li>그 안을 <code>numberOfTaskSlots</code>개의 슬롯으로 나눈다</li>
+            <li>파드 하나 = JVM 프로세스 하나</li>
+            <li>안을 <code>taskmanager.numberOfTaskSlots</code>개 슬롯으로 나눈다 (예: 2)</li>
           </ul></li>
-        <li><b>슬롯</b>은 서브태스크를 담는 자리다.
+        <li><b>slot sharing group</b>
           <ul>
-            <li>슬롯 하나에 태스크마다 서브태스크가 하나씩 들어가서, 슬롯 하나가 소스부터 싱크까지 파이프라인 한 줄을 맡는 모양이 된다</li>
+            <li>슬롯을 같이 쓸 수 있는 연산자 묶음</li>
+            <li>기본은 <code>default</code> 하나라 모든 연산자가 같은 group</li>
           </ul></li>
-        <li><b>서브태스크</b>는 스레드 하나로 돌고, 상태가 있으면 자기 상태 백엔드를 따로 갖는다.
+        <li><b>슬롯</b>
           <ul>
-            <li>다른 서브태스크와 상태를 공유하지 않는다</li>
+            <li>서브태스크를 담는 자리</li>
+            <li>slot sharing: 다른 태스크의 서브태스크끼리 한 슬롯을 같이 씀</li>
+            <li>같은 잡 · 같은 group일 때, 태스크마다 최대 하나씩 담을 수 있다</li>
+            <li>그래서 슬롯 하나가 파이프라인 한 줄(소스 → 싱크)을 맡을 수 있다</li>
           </ul></li>
-        <li>슬롯이 나누는 건 관리 메모리뿐이다.
+        <li><b>서브태스크</b>
           <ul>
-            <li>JVM 힙과 CPU는 같은 TM의 슬롯끼리 같이 쓴다(격리 없음)</li>
+            <li>스레드 하나로 돈다</li>
+          </ul></li>
+        <li><b>Managed Memory</b>
+          <ul>
+            <li>Flink가 크기를 정해 나눠 주는 JVM 힙 밖 메모리</li>
+            <li>TM 몫을 슬롯 수로 똑같이 나눠 슬롯마다 갖는다</li>
           </ul></li>
       </ul>
+      <div class="sum"><ul><li>TM은 슬롯 몇 개로 나뉘고, 슬롯 하나에 태스크별 서브태스크가 최대 하나씩 든다 (group이 같을 때)</li><li>이 잡에 슬롯과 TM이 몇 개 필요한가가 남는다</li></ul></div>
+      <div class="warn"><ul><li>슬롯이 나누는 것은 Managed Memory뿐이다 (<a href="../flink/resource.html#c4">슬롯과 메모리</a>)</li><li>JVM Heap과 CPU는 같은 TM의 슬롯끼리 같이 쓴다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="자원 확보">자원 확보: 슬롯 수에서 TM 수로</h2>
+      <h3>필요한 슬롯과 TM 수</h3>
+      <div class="table-wrap"><table>
+        <tr><th>값</th><th>식</th><th>예</th><th>왜</th></tr>
+        <tr><td>필요한 슬롯</td><td>가장 큰 병렬도</td><td>4</td><td><ul><li>slot sharing이라 서브태스크 총수(6)가 아님</li><li>slot sharing group이 하나일 때</li></ul></td></tr>
+        <tr><td>TM 수</td><td>⌈필요한 슬롯 ÷ TM당 슬롯⌉</td><td>⌈4 ÷ 2⌉ = 2</td><td><ul><li>TM 하나가 슬롯 2개를 내놓음</li></ul></td></tr>
+      </table></div>
+      <h3>ResourceManager</h3>
+      <ul>
+        <li>JM 파드가 뜰 때 Dispatcher와 함께 뜨는 JM 안 구성 요소</li>
+        <li>클러스터의 슬롯과 TM을 관리한다</li>
+        <li>heartbeat로 TM이 살아 있는지 본다</li>
+        <li>native 모드에서는 빈 슬롯이 모자라면 쿠버네티스에 TM 파드를 요청한다</li>
+        <li>노는 TM은 <code>resourcemanager.taskmanager-timeout</code>(기본 30s) 뒤 반납한다</li>
+      </ul>
+      <h3>요청 순서 (native 모드)</h3>
+      <!--fig:v2-lifecycle-resources-->
+      <div class="table-wrap"><table>
+        <tr><th>단계</th><th>누가</th><th>하는 일</th></tr>
+        <tr><td>① 슬롯 선언</td><td>JobMaster</td><td><ul><li>필요한 슬롯 4개를 ResourceManager에 알림</li></ul></td></tr>
+        <tr><td>② TM 요청</td><td>ResourceManager</td><td><ul><li>빈 슬롯이 없어 TM 파드 2개를 요청</li></ul></td></tr>
+        <tr><td>③ 파드 생성</td><td>쿠버네티스</td><td><ul><li>TM 파드 2개를 띄움</li></ul></td></tr>
+        <tr><td>④ 등록</td><td>TM</td><td><ul><li>ResourceManager에 등록하고 슬롯 2개씩 보고</li></ul></td></tr>
+        <tr><td>⑤ 슬롯 할당</td><td>ResourceManager</td><td><ul><li>TM에 슬롯을 넘길 JobMaster를 알려 줌</li></ul></td></tr>
+        <tr><td>⑥ 슬롯 제공</td><td>TM</td><td><ul><li>JobMaster에 슬롯을 내줌</li></ul></td></tr>
+      </table></div>
+      <h3>TM을 띄우는 때 (native · standalone)</h3>
+      <ul>
+        <li>native 모드는 TM 0개로 시작해 필요한 슬롯 수가 나온 뒤 TM을 띄운다</li>
+        <li>필요한 슬롯 수는 실행 그래프가 있어야 나온다</li>
+        <li>standalone 배포는 TM을 미리 띄워 두고 그 빈 슬롯에 배치한다</li>
+        <li>standalone ResourceManager는 TM을 새로 띄우지 못한다</li>
+        <li>standalone은 <a href="#c1">전체 지도</a>의 native 순서와 다르다</li>
+      </ul>
+      <div class="sum"><ul><li>native 모드에서는 필요한 슬롯 4개 → TM 2개를 ResourceManager가 띄우고, TM이 JobMaster에 슬롯을 내준다</li><li>받은 슬롯에서 서브태스크가 어떻게 돌기 시작하는가가 남는다</li></ul></div>
     </section>
 
     <section class="chapter">
       <h2 data-toc="배치">배치: 서브태스크를 슬롯에</h2>
-      <!--fig:deploy-->
+      <!--fig:v2-lifecycle-deploy-->
       <ol>
         <li><b>배포</b>
           <ul>
-            <li>JobMaster가 받은 슬롯에 서브태스크를 배포</li>
+            <li>JobMaster가 받은 슬롯에 서브태스크를 배포한다</li>
+            <li>그림의 배치는 한 예다</li>
           </ul></li>
         <li><b>스레드</b>
           <ul>
-            <li>TM이 서브태스크마다 스레드를 띄워 실행</li>
+            <li>TM이 서브태스크마다 스레드를 띄워 실행한다</li>
           </ul></li>
         <li><b>상태 백엔드</b>
           <ul>
-            <li>상태가 있는 연산자의 서브태스크마다 하나씩 만듦</li>
-            <li>체크포인트로 시작하면 여기서 상태를 복원</li>
+            <li>상태: 연산자가 처리하며 쌓아 두는 값 (예: C의 키별 집계 값)</li>
+            <li>상태 백엔드: 상태를 두는 곳 (<a href="../flink/state-backend.html">상태 백엔드</a>)</li>
+            <li>상태가 있는 연산자의 서브태스크마다 따로 만든다 (<a href="../flink/state-backend.html#c2">서브태스크마다 따로</a>, 그림은 C만)</li>
+            <li>체크포인트로 시작하면 여기서 상태를 복원한다</li>
           </ul></li>
         <li><b>연결</b>
           <ul>
-            <li>서브태스크끼리 데이터를 주고받을 버퍼와 연결을 만듦</li>
-            <li>같은 TM이면 메모리로, 다른 TM이면 네트워크로 (그림의 점선)</li>
+            <li>서브태스크끼리 데이터를 주고받을 버퍼와 연결을 만든다</li>
+            <li>같은 TM이면 메모리로, 다른 TM이면 네트워크로 보낸다 (그림의 점선)</li>
           </ul></li>
       </ol>
+      <div class="sum"><ul><li>서브태스크가 슬롯에서 스레드로 돌고 서로 연결되면 잡이 뜬 것이다</li></ul></div>
+      <div class="warn"><ul><li>복원할 때 max-parallelism(<a href="#c5">키 그룹</a> 수)을 명시적으로 바꾸면 상태와 호환되지 않는다</li></ul></div>
     </section>
 
     <section class="chapter">
       <h2>설정 한눈에</h2>
-      <p class="lead">값은 예시.</p>
+      <h3>FlinkDeployment <code>spec.*</code></h3>
       <div class="table-wrap"><table>
-        <tr><th>설정</th><th>값</th><th>설명</th></tr>
-        <tr><td><code>parallelism</code></td><td>8</td><td>연산자를 몇 개로 복제해 돌릴지 (서브태스크 수)</td></tr>
-        <tr><td><code>taskmanager.numberOfTaskSlots</code></td><td>2</td><td>TM 하나의 슬롯 수 → 병렬도 8이면 TM 4개</td></tr>
-        <tr><td><code>taskManager.resource</code></td><td>CPU 4 · 16GB</td><td>TM 파드 하나의 자원 (슬롯들이 나눠 씀)</td></tr>
-        <tr><td><code>jobManager.resource</code></td><td>CPU 1 · 2.5GB</td><td>JM 파드의 자원</td></tr>
-        <tr><td><code>pipeline.max-parallelism</code></td><td>128</td><td><ul><li>키 그룹 수 = 병렬도 상한</li><li>상태가 생긴 뒤엔 못 바꿈</li></ul></td></tr>
-        <tr><td><code>state.backend.type</code></td><td>rocksdb</td><td>서브태스크 상태를 둘 곳</td></tr>
+        <tr><th>설정</th><th>예시 값</th><th>하는 일</th></tr>
+        <tr><td><code>mode</code></td><td>native</td><td><ul><li>생략하면 native</li><li>TM을 JM이 띄우는 방식</li></ul></td></tr>
+        <tr><td><code>job.parallelism</code></td><td>4</td><td><ul><li>잡의 기본 병렬도 (<code>parallelism.default</code>로 들어감)</li><li><code>taskManager.replicas</code>를 주면 무시됨</li><li>그때 병렬도 = replicas × 슬롯 수</li></ul></td></tr>
+        <tr><td><code>taskManager.resource</code></td><td>CPU 2 · 8GB</td><td><ul><li>TM 파드 하나의 자원</li><li>슬롯들이 같이 씀 (Managed Memory만 슬롯별)</li></ul></td></tr>
+        <tr><td><code>jobManager.resource</code></td><td>CPU 1 · 2.5GB</td><td><ul><li>JM 파드의 자원</li></ul></td></tr>
       </table></div>
-      <p class="figcap">체크포인트 · HA · upgradeMode 설정은 다음 문서에서 다룬다.</p>
+      <h3>Flink 설정 (2.2)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>taskmanager.numberOfTaskSlots</code></td><td><ul><li>기본값: 1</li><li>TM 하나의 슬롯 수 (예: 2, 병렬도 4면 TM 2개)</li></ul></td></tr>
+        <tr><td><code>pipeline.max-parallelism</code></td><td><ul><li>기본값: -1 (병렬도로 정함, 4면 128)</li><li>키 그룹 수 = 병렬도 상한</li></ul></td></tr>
+        <tr><td><code>pipeline.operator-chaining.enabled</code></td><td><ul><li>기본값: true</li><li>false면 잡 전체 체이닝을 끔</li></ul></td></tr>
+        <tr><td><code>state.backend.type</code></td><td><ul><li>기본값: hashmap</li><li>서브태스크 상태를 둘 곳 (예: rocksdb)</li></ul></td></tr>
+        <tr><td><code>resourcemanager.taskmanager-timeout</code></td><td><ul><li>기본값: 30s</li><li>노는 TM을 반납하기까지 기다리는 시간</li></ul></td></tr>
+      </table></div>
     </section>
 
     <section class="chapter">
       <h2>한 장 요약</h2>
-      <!--fig:summary-->
       <ol>
+        <li><b>전체 지도</b>
+          <ul>
+            <li>JM이 먼저 뜬다</li>
+            <li>native 모드에서는 TM이 JM이 계획한 뒤 필요한 만큼 뜬다</li>
+          </ul></li>
         <li><b>제출</b>
           <ul>
-            <li>FlinkDeployment 적용 → Operator가 JM 파드를 띄움</li>
-            <li>JM 안에서 <code>main()</code>이 돌아 잡 그래프가 되고 체이닝이 정해짐</li>
+            <li>native 모드에서 Operator는 JM 파드와 Service · ConfigMap만 만든다</li>
           </ul></li>
-        <li><b>실행 계획</b>
+        <li><b>잡 그래프</b>
           <ul>
-            <li>JobMaster가 잡 그래프를 병렬도만큼 서브태스크로 펼침</li>
+            <li>JM 안에서 <code>main()</code>이 돌아 잡 그래프가 되고, 잡마다 JobMaster가 받는다</li>
+          </ul></li>
+        <li><b>체이닝</b>
+          <ul>
+            <li>forward로 이어지고 병렬도가 같은 연산자는 한 태스크로 묶인다</li>
+            <li>입력이 둘이거나 group이 다르거나 직접 끊으면 묶이지 않는다</li>
+          </ul></li>
+        <li><b>실행 그래프</b>
+          <ul>
+            <li>JobMaster가 태스크를 병렬도만큼 서브태스크로 펼친다</li>
+            <li>keyBy 뒤 서브태스크는 키 그룹 범위를 나눠 맡는다</li>
+          </ul></li>
+        <li><b>슬롯</b>
+          <ul>
+            <li>slot sharing group이 같으면 슬롯 하나에 태스크별 서브태스크가 최대 하나씩 든다</li>
           </ul></li>
         <li><b>자원 확보</b>
           <ul>
-            <li>필요한 슬롯 = 가장 큰 병렬도</li>
-            <li>ResourceManager가 그만큼 TM 파드를 띄움</li>
+            <li>group이 하나면 필요한 슬롯 = 가장 큰 병렬도</li>
+            <li>TM 수 = ⌈필요한 슬롯 ÷ TM당 슬롯⌉</li>
+            <li>native 모드에서는 ResourceManager가 TM 파드를 요청한다</li>
+            <li>뜬 TM이 JobMaster에 슬롯을 내준다</li>
           </ul></li>
         <li><b>배치</b>
           <ul>
-            <li>서브태스크가 슬롯에 배치되어 TM의 스레드로 실행</li>
-            <li>상태는 서브태스크마다 자기 상태 백엔드에 둠</li>
+            <li>서브태스크가 슬롯에서 스레드로 돈다</li>
+            <li>상태는 서브태스크마다 따로 둔다</li>
           </ul></li>
       </ol>
-      <div class="note">배치된 뒤 데이터가 흐르는 과정은 다음 문서 <a href="dataflow.html">데이터 흐름</a>에서 이어진다.</div>
+      <div class="next"><ul><li>배치된 뒤 데이터가 흐르는 과정은 <a href="../flink/dataflow.html">데이터 흐름</a></li><li>체크포인트 · HA · upgradeMode 설정은 <a href="../flink/checkpoint.html">체크포인트와 장애 복구</a></li></ul></div>
     </section>

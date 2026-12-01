@@ -11,10 +11,10 @@
         "JobManager",
         "잡 그래프",
         "체이닝",
+        "실행 그래프",
         "서브태스크",
         "슬롯",
-        "TaskManager",
-        "배치"
+        "TaskManager"
       ]
     },
     {
@@ -25,7 +25,9 @@
         "이벤트 시간",
         "워터마크",
         "늦은 데이터",
-        "백프레셔"
+        "idle",
+        "백프레셔",
+        "lag"
       ]
     },
     {
@@ -38,20 +40,59 @@
         "비정렬",
         "장애 복구",
         "HA",
-        "세이브포인트"
+        "세이브포인트",
+        "upgradeMode"
       ]
     },
     {
       "file": "state-backend.html",
-      "title": "상태 백엔드와 캐싱",
+      "title": "상태 백엔드",
       "keywords": [
+        "상태 백엔드",
+        "현재 키",
+        "키 그룹",
         "HashMap",
         "RocksDB",
+        "체크포인트 저장소"
+      ]
+    },
+    {
+      "file": "rocksdb-internals.html",
+      "title": "RocksDB 안쪽",
+      "keywords": [
         "LSM",
+        "memtable",
+        "SST",
         "컴팩션",
+        "블룸 필터",
         "블록 캐시",
-        "관리 메모리",
         "증분 체크포인트"
+      ]
+    },
+    {
+      "file": "resource.html",
+      "title": "리소스 구조",
+      "keywords": [
+        "JVM Heap",
+        "Off-heap",
+        "Managed Memory",
+        "Network Memory",
+        "Metaspace",
+        "슬롯",
+        "native"
+      ]
+    },
+    {
+      "file": "memory-config.html",
+      "title": "메모리 설정",
+      "keywords": [
+        "process.size",
+        "계산 순서",
+        "Task Heap",
+        "Managed 비율",
+        "Network 비율",
+        "OOM",
+        "OOMKilled"
       ]
     },
     {
@@ -64,6 +105,7 @@
         "temporal",
         "lookup",
         "TTL",
+        "워터마크",
         "핫 키"
       ]
     },
@@ -75,6 +117,7 @@
         "2단계 커밋",
         "사전 커밋",
         "롤백",
+        "멱등 커밋",
         "read_committed",
         "멱등 싱크"
       ]

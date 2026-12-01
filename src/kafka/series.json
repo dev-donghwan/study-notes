@@ -8,26 +8,39 @@
       "file": "replication.html",
       "title": "복제와 ISR",
       "keywords": [
+        "ISR",
+        "HW",
         "fetch",
         "LEO",
-        "HW",
-        "ISR",
         "리더 선출",
         "ELR",
-        "leader epoch"
+        "leader epoch",
+        "min.insync.replicas"
       ]
     },
     {
       "file": "delivery-guarantee.html",
-      "title": "유실 · 중복 · exactly-once",
+      "title": "유실 막기",
       "keywords": [
         "acks",
-        "멱등 프로듀서",
-        "오프셋 커밋",
-        "inbox",
+        "min.insync.replicas",
+        "unclean 리더 선출",
         "outbox",
+        "오프셋 커밋",
+        "at-least-once"
+      ]
+    },
+    {
+      "file": "exactly-once.html",
+      "title": "중복 없애기와 exactly-once",
+      "keywords": [
+        "멱등 프로듀서",
+        "inbox",
         "트랜잭션",
-        "펜싱"
+        "read_committed",
+        "LSO",
+        "펜싱",
+        "exactly_once_v2"
       ]
     }
   ]

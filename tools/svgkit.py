@@ -141,3 +141,21 @@ class Svg:
         style = f"max-width:{w}px;margin:0 auto" + (";min-width:0" if w < 680 else "")
         return (f'<svg viewBox="{x0} {y0} {w} {h}" style="{style}" role="img" aria-label="{esc(self.label)}">'
                 f'<defs>{marks}</defs>' + "".join(self.o) + "</svg>")
+
+
+# ---------------------------------------------------------------- 자주 쓰는 모양
+def chip(s, x, y, w, label, fill="panel", stroke="line", tcolor="ink", h=30, size=12.5, weight=700, dash=None):
+    """글자가 가운데 놓인 상자. s.zone 에 넘길 때는 (x, y, w, h) 네 값을 따로 모아 준다."""
+    s.rect(x, y, w, h, fill, stroke, 1.4, 7, dash)
+    s.text(x + w / 2, y + h / 2 + size * 0.38, label, size, tcolor, weight, "middle")
+    return (x, y, w, h)
+
+
+def legend(s, items, x=None, y=None, gap=28):
+    """그림 아래 범례. items = [(라벨, 채움, 테두리), ...]. 자리를 안 주면 그린 내용 왼쪽 아래에 놓는다."""
+    x = s.bb[0] if x is None else x
+    y = s.next_y() if y is None else y
+    for label, fill, stroke in items:
+        s.rect(x, y, 18, 14, fill, stroke, 1.4, 4)
+        s.text(x + 26, y + 11.5, label, 12, "sub", 600)
+        x += 26 + text_width(label, 12, 600) + gap

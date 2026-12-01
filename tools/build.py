@@ -77,8 +77,30 @@ def read_meta(text, where):
     return meta, text[m.end():]
 
 
+_TAIL = re.compile(r'(?:\s*(?:<div class="(?:note|sum|warn|next)">(?:(?!<div).)*?</div>|<p class="figcap">(?:(?!</p>).)*</p>))+\s*$', re.S)
+
+
+def box_subs(body):
+    """소제목(h3)마다 안쪽 상자(<div class="sub">)로 감싼다. 상자는 다음 소제목 앞에서 끝난다.
+    장 맨 끝의 노란 박스 · 링크 한 줄은 장 전체의 것이라 상자 밖에 둔다."""
+    def one(m):
+        inner = m.group(1)
+        parts = re.split(r"(?=<h3[ >])", inner)
+        if len(parts) == 1:
+            return m.group(0)
+        head, subs = parts[0], parts[1:]
+        tail = ""
+        mt = _TAIL.search(subs[-1])
+        if mt:
+            tail, subs[-1] = mt.group(0), subs[-1][:mt.start()]
+        boxed = "".join(f'<div class="sub">{s.rstrip()}</div>\n      ' for s in subs)
+        return f'<section class="chapter">{head}{boxed}{tail.lstrip()}</section>'
+    return re.sub(r'<section class="chapter">(.*?)</section>', one, body, flags=re.S)
+
+
 def number_chapters(body, where):
     """장마다 id · 번호를 붙이고 목차 <li> 를 만든다."""
+    body = box_subs(body)
     toc = []
     n = 0
 
@@ -220,6 +242,8 @@ def build():
     built.append(write("index.html", fill("home.html", title=site["title"], intro=site["intro"],
                                           description=html.escape(site["description"], quote=True), rows=rows)))
     lint(built)
+    warn_long(built)
+    warn_format(sorted(SRC.glob('*/*.html')))
 
 
 # ---------------------------------------------------------------- 규칙 검사 (STYLE.md 의 [자동] 항목)
@@ -232,6 +256,10 @@ RULES = [
     (r"대개", "'대개' 대신 '보통'"),
     (r"<h3>알아 둘", "소제목은 개념 이름으로 ('알아 둘 성질' 금지)"),
     (r"(?<![가-힣])창(을|이|에|의|은|과)", "'창' 대신 '윈도우'"),
+    (r"관측", "'관측' 대신 '모니터링' (STYLE.md 8절 현업 표현)"),
+    (r"살펴보|알아보|다음과 같다", "안내 · 예고 문장을 쓰지 않는다 (STYLE.md 8절)"),
+    (r"핵심은|중요한 점은|라고 할 수 있다|즉,", "판단 꾸밈 · 요약 말버릇을 쓰지 않는다 (STYLE.md 8절)"),
+    (r"강력한|완벽하게|흥미롭게", "과장 표현을 쓰지 않는다 (STYLE.md 8절)"),
     (r"<p><code>[^<]*(SELECT|JOIN|INSERT|CREATE|\(\)|;)", "SQL · 코드는 <pre class=\"code\"> 코드 블록으로"),
 ]
 
@@ -247,6 +275,63 @@ def lint(files):
                     bad.append(f"{f.relative_to(ROOT)}:{n}: {why}\n    {line.strip()[:120]}")
     if bad:
         raise SystemExit("규칙 위반 (STYLE.md):\n" + "\n".join(bad))
+
+
+# ---------------------------------------------------------------- 한 줄 경고 (STYLE.md 한 줄 원칙, 빌드는 멈추지 않음)
+LONG_PX = 640   # 1100px 화면에서 하위 불릿 한 줄에 들어가는 폭 (본문 16px 기준 대략치)
+
+
+def warn_long(files):
+    """불릿 줄만 대략 폭으로 본다. 표 칸까지 실제로 재려면 tools/check_wrap.py (headless Chrome)."""
+    from svgkit import text_width
+    hits = []
+    for f in files:
+        for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            s = line.strip()
+            if not s.startswith("<li>") or "<td" in s:
+                continue
+            txt = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<ul>.*", "", s))).strip()
+            if text_width(txt, 16) > LONG_PX:
+                hits.append(f"  {f.relative_to(ROOT)}:{n}: {txt[:70]}")
+    if hits:
+        print(f"한 줄 경고 {len(hits)}건 (STYLE.md 한 줄 원칙, 정확한 검사는 tools/check_wrap.py):\n" + "\n".join(hits))
+
+
+# ---------------------------------------------------------------- 모양 경고 (STYLE.md 문장 · 단계 · 노란 박스, 빌드는 멈추지 않음)
+FORMAT = [
+    (r"<li>[^<]*—|<li>.*?</b>[^<]*—", "줄표(—)로 이어 붙임 → 하위 불릿으로 나눈다"),
+    (r"<li>(?!.*<ul>)[^<]*(<[^u][^>]*>[^<]*)*[가-힣)]\.\s*(</li>|$)", "문장형(마침표로 끝남) → 짧은 한 줄로"),
+    (r"<li><b>[^<]+</b>(은|는|이|가) ", "굵은 제목이 문장 주어로 들어감 → 굵은 제목 + 하위 불릿"),
+    (r"<li>[^<]*(<[^u/][^>]*>[^<]*</[^>]+>[^<]*)*[가-힣]\. +[가-힣A-Za-z\"]", "한 줄에 문장 둘을 마침표로 이음 → 불릿 둘로"),
+]
+
+
+def warn_format(srcs):
+    hits = []
+    for f in srcs:
+        if f.parent.name == "sample":
+            continue
+        text = f.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        for n, line in enumerate(lines, 1):
+            for pat, why in FORMAT:
+                if re.search(pat, line):
+                    hits.append(f"  {f.relative_to(ROOT)}:{n}: {why}\n      {line.strip()[:90]}")
+        # 장마다: 노란 박스가 그림보다 앞, 번호 단계 모양이 섞임
+        for sec in re.finditer(r'<section class="chapter">(.*?)</section>', text, re.S):
+            body = sec.group(1)
+            n0 = text[:sec.start()].count("\n") + 1
+            fig, note = body.find("<!--fig:"), body.find('class="note"')
+            if fig >= 0 and 0 <= note < fig:
+                hits.append(f"  {f.relative_to(ROOT)}:{n0}: 노란 박스가 그림보다 앞 → 장 끝으로")
+            for ol in re.finditer(r"\n(\s*)<ol>(.*?)\n\1</ol>", body, re.S):
+                ind = ol.group(1) + "  "
+                items = re.findall(r"\n" + ind + r"<li>(.{0,3})", ol.group(2))
+                bold = [s.startswith("<b>") for s in items]
+                if items and any(bold) and not all(bold):
+                    hits.append(f"  {f.relative_to(ROOT)}:{n0}: 번호 단계 모양이 섞임 → 모두 굵은 단계 이름 + 하위 불릿")
+    if hits:
+        print(f"모양 경고 {len(hits)}건 (STYLE.md):\n" + "\n".join(hits))
 
 
 if __name__ == "__main__":

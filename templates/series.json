@@ -3,7 +3,8 @@
   "title": "주제 이름 (예: Kafka)",
   "description": "검색 · 미리보기용 한 줄",
   "intro": "주제 목록 페이지 제목 아래 한 문장",
-  "_hidden": "true 로 두면 홈 목록에 안 나온다 (샘플 · 작성 중 주제용)",
+  "_hidden": "아래 hidden 을 true 로 두면 홈 목록에 안 나온다 (작성 중 주제용)",
+  "hidden": false,
   "pages": [
     {
       "file": "first-doc.html",

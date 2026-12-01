@@ -1,284 +1,401 @@
 <!--
 title: Flink 조인과 상태
-description: 스트림 조인이 상태를 쌓는 이유와 조인 종류별 상태 관리
-lead: 스트림끼리 조인하면 왜 상태가 커지고, 조인 종류마다 무엇을 얼마나 들고 있는지 본다. 옵션은 Flink 2.2 기준.
+description: 스트림 조인이 상태를 쌓는 이유와 조인 종류별로 상태를 지우는 기준
+lead: 스트림 조인이 왜 상태를 쌓는지에서 출발해 조인 종류마다 무엇을 들고 언제 지우는지, 어디서 막히는지까지 따라간다. 옵션은 Flink 2.2 기준.
 -->
 
     <section class="chapter">
       <h2>조인이 상태를 쌓는 이유</h2>
-      <!--fig:join-state-->
+      <!--fig:v2-join-state-->
       <ol>
         <li><b>들어오면 저장</b>
           <ul>
-            <li>keyBy로 같은 키는 같은 서브태스크에 모임</li>
-            <li>레코드는 자기 쪽 대기 상태에 키별로 저장</li>
+            <li>keyBy로 같은 상품의 레코드가 같은 서브태스크에 모인다 (<a href="../flink/job-lifecycle.html#c5">키 그룹</a>)</li>
+            <li>레코드는 자기 쪽 대기 상태에 키별로 저장된다</li>
           </ul></li>
         <li><b>짝을 찾으면 결과</b>
           <ul>
-            <li>반대쪽 대기 상태에서 같은 키를 찾아 결과를 냄</li>
-            <li>찾아도 지우지 않음 — 같은 키의 다음 레코드도 짝이 될 수 있음</li>
+            <li>반대쪽 대기 상태에서 같은 키를 찾아 결과를 낸다</li>
+            <li>예: 상품 A 주문 1건이 대기 중인 클릭 2건과 만나 결과 2건</li>
+            <li>같은 키의 다음 레코드도 짝이 될 수 있어서 짝을 찾아도 지우지 않는다</li>
           </ul></li>
         <li><b>계속 쌓임</b>
           <ul>
-            <li>짝이 언제 올지 모르니 시간 제한이 없으면 양쪽을 영원히 보관</li>
-            <li>상태가 끝없이 커짐 → 메모리 · 체크포인트 크기 · 복구 시간이 함께 늘어남</li>
+            <li>짝이 언제 올지 모르니 지울 기준이 없으면 양쪽을 계속 보관한다</li>
+            <li>서로 다른 입력 행이 늘어나는 만큼 상태가 끝없이 커질 수 있다</li>
+            <li>상태가 커지면 메모리 · 체크포인트 크기 · 복구 시간이 함께 늘어난다</li>
           </ul></li>
       </ol>
-      <div class="note"><ul><li>셔플(keyBy)은 같은 키를 모으려고 일어날 뿐, 상태가 커지는 원인은 "보관 기간이 없음"</li></ul></div>
+      <div class="sum"><ul><li>조인은 짝을 기다리느라 양쪽 레코드를 키별 상태에 보관한다</li><li>상태 크기는 언제 지우느냐가 정하므로, 조인마다 지우는 기준이 무엇인지가 남는다</li></ul></div>
+      <div class="warn"><ul><li>셔플(keyBy)은 같은 키를 모으려고 일어날 뿐 상태가 커지는 원인이 아니다</li></ul></div>
     </section>
 
     <section class="chapter">
-      <h2>조인 종류와 병목</h2>
-      <p class="lead">종류를 가르는 기준은 "상태를 얼마나 들고 있나"다.</p>
-      <!--fig:join-kinds-->
-      <h3>일반 조인</h3>
-      <pre class="code" data-lang="SQL"><code>A JOIN B ON A.id = B.id</code></pre>
-      <!--fig:bn-regular-->
+      <h2>일반 조인</h2>
+      <h3>상태와 결과</h3>
+      <pre class="code" data-lang="SQL"><code>SELECT * FROM clicks c JOIN orders o ON c.product_id = o.product_id</code></pre>
       <ul>
         <li><b>상태</b>
           <ul>
-            <li>양쪽 전부, 지우지 않음</li>
-            <li>TTL을 걸면 그만큼 지나 지움</li>
-            <li>TTL 뒤에 온 짝은 못 만남</li>
+            <li>양쪽 레코드 전부를 시간 제한 없이 들고 있다</li>
+            <li>입력에 수정 · 삭제가 섞인 변경 스트림(CDC)도 받는다</li>
           </ul></li>
-        <li><b>결과</b>
+        <li><b>inner 결과</b>
           <ul>
-            <li>inner: 추가만</li>
-            <li>outer: 짝이 늦게 오면 앞서 낸 결과를 고침</li>
+            <li>입력의 종류(추가 · 수정 · 삭제)를 그대로 넘긴다</li>
+            <li>양쪽 입력이 추가만이면 결과도 추가만이다</li>
+          </ul></li>
+        <li><b>outer 결과</b>
+          <ul>
+            <li>짝이 없는 행은 반대쪽을 null로 채워 먼저 낸다</li>
+            <li>짝이 늦게 오면 null 결과를 지우고 짝 맞춘 결과를 다시 낸다</li>
+            <li>늦은 짝마다 고친 결과가 나가 하류 부하가 늘어난다</li>
           </ul></li>
         <li><b>사례</b>
           <ul>
             <li>주문 × 결제</li>
-            <li>언제 짝이 올지 모름</li>
-          </ul></li>
-        <li><b>병목</b>
-          <ul>
-            <li>인기 상품 키에 레코드가 몰려 한 서브태스크만 바쁨 (핫 키)</li>
-            <li>그 서브태스크의 상태만 끝없이 커져 체크포인트 · 복구가 느려짐</li>
-            <li>같은 키에 쌓인 레코드가 많으면 짝 하나에 결과 N개가 쏟아짐</li>
-            <li>outer 조인은 늦은 짝마다 앞선 결과를 고쳐 하류 부하가 큼</li>
-          </ul></li>
-        <li><b>대응</b>
-          <ul>
-            <li>TTL로 보관 기간 제한</li>
-            <li>핫 키는 키에 접미사를 붙여 나눈 뒤 다시 합침</li>
-            <li>가능하면 구간 조인으로 바꿈</li>
+            <li>결제가 언제 올지 모른다</li>
           </ul></li>
       </ul>
-      <h3>구간 조인 (interval)</h3>
-      <pre class="code" data-lang="SQL"><code>… AND A.ts BETWEEN B.ts - INTERVAL '30' MINUTE AND B.ts</code></pre>
-      <!--fig:bn-interval-->
+      <h3>TTL</h3>
       <ul>
+        <li><b>잡 전체 TTL</b>
+          <ul>
+            <li><code>table.exec.state.ttl</code>: 갱신 없이 이 시간이 지난 상태를 지운다</li>
+            <li>기본값 0은 지우지 않는다는 뜻이다</li>
+          </ul></li>
+        <li><b>연산자 단위 TTL</b>
+          <ul>
+            <li><code>STATE_TTL</code> 힌트: 일반 조인 · 그룹 집계(<code>GROUP BY</code>)에만 건다</li>
+            <li>그 연산자에는 잡 전체 값 대신 힌트 값이 쓰인다</li>
+            <li>예: 클릭 쪽 1d, 주문 쪽 12h</li>
+          </ul></li>
+        <li><b>TTL의 대가</b>
+          <ul>
+            <li>TTL이 지나 지운 뒤에 온 짝은 만나지 못해 결과가 빠진다</li>
+            <li>만료된 상태는 실제로 지워지기 전에도 읽히지 않는다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul><li>일반 조인은 TTL로 잘라야 상태가 줄고 그 대가로 늦은 짝을 잃는다</li><li>짝이 오는 시간 범위를 조인 조건에 넣으면 짝을 잃지 않고 지울 수 있는지가 남는다</li></ul></div>
+      <div class="warn"><ul><li><code>table.exec.state.ttl</code>은 조인만이 아니라 그룹 집계 등 TTL을 쓰는 다른 상태 연산자에도 걸린다</li><li>TTL이 지나는 순간 지우는 것이 아니라 지난 뒤 어느 시점에 지운다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>시간 조건으로 지우는 조인</h2>
+      <h3>구간 조인 (interval)</h3>
+      <pre class="code" data-lang="SQL"><code>SELECT * FROM clicks c JOIN orders o
+  ON c.product_id = o.product_id
+  AND o.order_time BETWEEN c.click_time AND c.click_time + INTERVAL '30' MINUTE</code></pre>
+      <ul>
+        <li><b>조건</b>
+          <ul>
+            <li>같은 키에 더해 양쪽 시간을 범위로 묶는 조건이 있어야 한다</li>
+            <li>입력은 추가만 하는 스트림이어야 한다</li>
+            <li>처리 시간으로도 묶을 수 있지만 이 문서는 이벤트 시간 기준이다 (<a href="../flink/dataflow.html#c2">이벤트 시간</a>)</li>
+            <li>워터마크: 이벤트 시간이 여기까지 왔다는 표시</li>
+          </ul></li>
         <li><b>상태</b>
           <ul>
-            <li>시간 구간 안의 양쪽 레코드</li>
-            <li>워터마크가 구간을 지나면 지움</li>
+            <li>구간 안에서 짝이 될 수 있는 양쪽 레코드만 든다</li>
+            <li>워터마크가 구간 끝을 지나면 지운다</li>
+            <li>구간이 넓을수록 상태가 크다</li>
+            <li>두 스트림의 지연 차가 클수록 빠른 쪽을 오래 든다</li>
           </ul></li>
         <li><b>결과</b>
           <ul>
-            <li>추가만</li>
+            <li>추가만 한다</li>
+            <li>outer 구간 조인은 짝이 더 올 수 없을 때 null로 채워 한 번 낸다</li>
           </ul></li>
         <li><b>사례</b>
           <ul>
-            <li>광고 노출 × 클릭</li>
-            <li>노출 후 30분 안의 클릭만</li>
-          </ul></li>
-        <li><b>병목</b>
-          <ul>
-            <li>워터마크가 멈추면(쉬는 파티션) 지울 시점이 안 와 상태가 계속 쌓임</li>
-            <li>구간을 넓게 잡으면 그만큼 상태가 큼</li>
-            <li>두 스트림의 지연 차가 크면 빠른 쪽을 오래 들고 있음</li>
-          </ul></li>
-        <li><b>대응</b>
-          <ul>
-            <li>쉬는 파티션 제외 (<a href="dataflow.html#c2">워터마크</a>)</li>
-            <li>구간을 실제 필요만큼만</li>
+            <li>클릭 × 주문: 클릭 후 30분 안의 주문만</li>
+            <li>광고 노출 × 클릭: 노출 후 30분 안의 클릭만</li>
           </ul></li>
       </ul>
       <h3>윈도우 조인</h3>
-      <pre class="code" data-lang="SQL"><code>같은 윈도우 TVF(TUMBLE 등)를 씌운 두 테이블을 window_start · window_end로 조인</code></pre>
-      <!--fig:bn-window-->
+      <pre class="code" data-lang="SQL"><code>-- c, o: 같은 TUMBLE 윈도우(1분)를 씌운 클릭 · 주문
+-- 상품 키 조건은 예시로 더한 것
+SELECT * FROM c JOIN o
+  ON c.window_start = o.window_start AND c.window_end = o.window_end
+  AND c.product_id = o.product_id</code></pre>
       <ul>
+        <li><b>조건</b>
+          <ul>
+            <li>윈도우 TVF: 행마다 <code>window_start</code> · <code>window_end</code> 열을 붙이는 함수 (TUMBLE 등)</li>
+            <li>양쪽에 같은 윈도우 TVF를 씌운다</li>
+            <li>조인 조건에 <code>window_start</code> · <code>window_end</code>가 같다는 조건이 있어야 한다</li>
+            <li>입력은 추가만 하는 스트림이어야 한다</li>
+          </ul></li>
         <li><b>상태</b>
           <ul>
-            <li>지금 윈도우의 양쪽 레코드</li>
-            <li>윈도우가 닫히면 지움</li>
+            <li>아직 안 닫힌 윈도우의 양쪽 레코드만 든다</li>
+            <li>워터마크가 윈도우 끝을 지나 윈도우가 닫히면 지운다</li>
           </ul></li>
         <li><b>결과</b>
           <ul>
-            <li>추가만</li>
+            <li>중간 결과 없이 윈도우 끝에 최종 결과만 낸다</li>
+            <li>추가만 한다</li>
           </ul></li>
         <li><b>사례</b>
           <ul>
             <li>1분 단위 주문 수 × 1분 단위 방문 수</li>
-          </ul></li>
-        <li><b>병목</b>
-          <ul>
-            <li>윈도우가 닫힐 때 결과가 한꺼번에 나와 순간 부하</li>
-            <li>워터마크보다 늦은 데이터는 버려짐</li>
-          </ul></li>
-        <li><b>대응</b>
-          <ul>
-            <li>윈도우 크기 · 허용 지연 조정</li>
+            <li>같은 1분 윈도우끼리만 맞춘다</li>
           </ul></li>
       </ul>
+      <div class="sum"><ul><li>시간 조건이 있으면 범위 밖 레코드는 짝이 될 수 없어 지워도 결과가 같다</li><li>시간 범위로 묶을 수 없는 기준 값(상품 가격 등)을 이벤트에 붙일 때는 무엇을 드는지가 남는다</li></ul></div>
+      <div class="warn"><ul><li>구간 · 윈도우 조인은 TTL과 무관하게 워터마크가 지나야 지우므로, 워터마크가 안 오르면 상태가 쌓인다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>차원을 붙이는 조인</h2>
       <h3>temporal 조인 (이벤트 시간)</h3>
-      <pre class="code" data-lang="SQL"><code>A JOIN B FOR SYSTEM_TIME AS OF A.ts ON …</code></pre>
-      <!--fig:bn-temporal-->
+      <pre class="code" data-lang="SQL"><code>SELECT * FROM orders o
+  JOIN product_prices FOR SYSTEM_TIME AS OF o.order_time AS p
+  ON o.product_id = p.product_id</code></pre>
       <ul>
+        <li><b>조건</b>
+          <ul>
+            <li>차원: 이벤트에 붙일 기준 값 테이블 (예: 상품 가격)</li>
+            <li>버전 테이블: 키마다 시간별 값의 이력을 가진 테이블</li>
+            <li>오른쪽 버전 테이블의 기본 키가 조인 조건에 들어가야 한다</li>
+            <li>양쪽 모두 워터마크가 있어야 한다</li>
+          </ul></li>
         <li><b>상태</b>
           <ul>
-            <li>차원 쪽의 키별 버전</li>
-            <li>워터마크가 지나 더 안 쓰일 옛 버전은 지움</li>
-            <li>B는 기본 키 + 이벤트 시간이 있는 버전 테이블, 양쪽 모두 워터마크 필요</li>
+            <li>차원의 키별 버전과 아직 결과를 내지 않은 왼쪽 레코드를 든다</li>
+            <li>워터마크가 지나 더 쓰이지 않을 옛 버전은 지운다</li>
+            <li>차원 키가 많으면 버전 상태가 크다</li>
           </ul></li>
         <li><b>결과</b>
           <ul>
-            <li>추가만</li>
-            <li>차원이 나중에 바뀌어도 앞서 낸 결과는 안 고침</li>
+            <li>워터마크가 주문 시각을 지나야 그 시점 버전을 붙여 낸다</li>
+            <li>차원이 나중에 바뀌어도 앞서 낸 결과는 고치지 않는다</li>
           </ul></li>
         <li><b>사례</b>
           <ul>
-            <li>주문 × 환율 (주문 시점의 환율)</li>
+            <li>주문 × 환율: 주문 시점의 환율</li>
             <li>이벤트 × 상품 가격 CDC</li>
-          </ul></li>
-        <li><b>병목</b>
-          <ul>
-            <li>차원 쪽 변경이 드물면 그쪽 워터마크가 안 올라감</li>
-            <li>결과는 낮은 쪽 워터마크까지만 나와 주문이 "결과 대기"에 묶임</li>
-            <li>차원 키가 많으면 버전 상태가 큼</li>
-          </ul></li>
-        <li><b>대응</b>
-          <ul>
-            <li>차원 쪽 쉬는 소스 제외 (<code>table.exec.source.idle-timeout</code>)</li>
           </ul></li>
       </ul>
       <h3>lookup 조인</h3>
-      <pre class="code" data-lang="SQL"><code>A JOIN B FOR SYSTEM_TIME AS OF A.proc_time ON …</code></pre>
-      <!--fig:bn-lookup-->
+      <pre class="code" data-lang="SQL"><code>SELECT * FROM clicks c
+  JOIN product_meta FOR SYSTEM_TIME AS OF c.proc_time AS m
+  ON c.product_id = m.id</code></pre>
       <ul>
+        <li><b>조건</b>
+          <ul>
+            <li>왼쪽에 처리 시간 속성이 있어야 한다 (<a href="../flink/dataflow.html#c2">처리 시간</a>)</li>
+            <li>오른쪽은 조회를 지원하는 lookup 소스다 (JDBC · Paimon 등)</li>
+            <li>동등 조건이 하나 이상 있어야 한다</li>
+          </ul></li>
         <li><b>상태</b>
           <ul>
-            <li>없음 (캐시는 선택)</li>
-            <li>B는 조회를 지원하는 소스 (JDBC · Paimon 등)</li>
+            <li>없다: 레코드마다 외부 테이블을 조회한다</li>
+            <li>조회 결과 캐시는 선택이다</li>
           </ul></li>
         <li><b>결과</b>
           <ul>
-            <li>추가만</li>
-            <li>조회한 순간의 값을 붙임</li>
+            <li>조회한 순간의 값을 붙인다</li>
+            <li>외부 값이 나중에 바뀌어도 앞서 낸 결과는 고치지 않는다</li>
+            <li>메타가 로그보다 늦게 생기면 못 붙는다</li>
+            <li><code>LOOKUP</code> 힌트 재시도로 못 찾은 키를 일정 간격으로 다시 조회해 보완한다</li>
           </ul></li>
         <li><b>사례</b>
           <ul>
             <li>클릭 로그 × 상품 메타 DB</li>
+            <li>클릭을 처리하는 순간의 상품 메타를 붙인다</li>
           </ul></li>
-        <li><b>병목</b>
+      </ul>
+      <div class="sum"><ul><li>이 문서가 다루는 차원 조인은 버전을 상태로 드는 temporal 조인과 상태 없이 외부를 조회하는 lookup 조인이다</li><li>지우는 시계인 워터마크가 멈추면 어떻게 되는지가 남는다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>시간이 막힐 때</h2>
+      <h3>워터마크가 멈출 때</h3>
+      <!--fig:v2-join-wm-stall-->
+      <ul>
+        <li><b>증상</b>
           <ul>
-            <li>레코드마다 외부 조회 → 조회 지연이 곧 처리 지연</li>
-            <li>버퍼가 차서 백프레셔가 소스까지 번짐</li>
-            <li>외부 DB에 조회 부하가 몰림</li>
-            <li>메타가 로그보다 늦게 생기면 못 붙음</li>
+            <li>구간 조인: 지울 때가 지난 상태가 남아 계속 쌓인다 (<a href="#c3">시간 조건으로 지우는 조인</a>)</li>
+            <li>temporal 조인: 주문이 결과 대기에 묶여 결과가 안 나온다 (<a href="#c4">차원을 붙이는 조인</a>)</li>
+          </ul></li>
+        <li><b>원인</b>
+          <ul>
+            <li>데이터가 안 들어오는 파티션(쉬는 파티션)은 워터마크를 올리지 않는다</li>
+            <li>차원 쪽 변경이 드물면 그쪽 워터마크가 안 올라간다</li>
+            <li>조인의 워터마크는 두 입력 중 낮은 쪽을 따른다</li>
           </ul></li>
         <li><b>대응</b>
           <ul>
-            <li>비동기 조회 · 캐시 (캐시는 최신성과 교환)</li>
-            <li><code>LOOKUP</code> 힌트로 못 찾으면 재시도</li>
+            <li>쉬는 소스를 워터마크 계산에서 뺀다 (<code>table.exec.source.idle-timeout</code>)</li>
+            <li>구간은 실제로 필요한 만큼만 잡는다</li>
           </ul></li>
       </ul>
+      <h3>윈도우가 닫힐 때</h3>
+      <!--fig:v2-join-window-burst-->
+      <ul>
+        <li><b>증상</b>
+          <ul>
+            <li>윈도우 끝에 결과가 한꺼번에 나와 순간 부하가 생긴다</li>
+            <li>이미 결과를 낸 윈도우에 속한 늦은 레코드는 버려진다</li>
+          </ul></li>
+        <li><b>원인</b>
+          <ul>
+            <li>윈도우 조인은 윈도우 끝에 최종 결과만 낸다</li>
+            <li>Flink 2.2 윈도우 조인은 늦은 레코드를 받는 기능이 없다</li>
+          </ul></li>
+        <li><b>대응</b>
+          <ul>
+            <li>윈도우 크기를 조정한다</li>
+            <li>늦은 레코드를 받으려면 워터마크의 <a href="../flink/dataflow.html#c2">허용 지연</a>을 늘려 윈도우를 늦게 닫는다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul><li>시간으로 지우는 조인의 대가는 워터마크 시점에 몰린다: 멈추면 묶이고 윈도우가 닫히면 한꺼번에 나간다</li><li>시간이 흘러도 처리 자체가 느리거나 한 곳에 몰리면 어떻게 되는지가 남는다</li></ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>처리가 몰릴 때</h2>
+      <h3>외부 조회가 느릴 때</h3>
+      <!--fig:v2-join-lookup-slow-->
+      <ul>
+        <li><b>증상</b>
+          <ul>
+            <li>조회 지연이 곧 처리 지연이 된다 (<a href="#c4">lookup 조인</a>)</li>
+            <li>버퍼가 차서 백프레셔가 소스까지 번진다 (<a href="../flink/dataflow.html#c5">백프레셔</a>)</li>
+          </ul></li>
+        <li><b>원인</b>
+          <ul>
+            <li>lookup 조인은 레코드마다 외부를 조회한다</li>
+            <li>외부 DB에 조회 부하가 몰린다</li>
+          </ul></li>
+        <li><b>대응</b>
+          <ul>
+            <li>비동기 조회: 커넥터가 동기 · 비동기를 다 지원하면 <code>LOOKUP</code> 힌트로 고른다</li>
+            <li>캐시: 조회 수는 줄지만 그만큼 오래된 값을 붙인다</li>
+          </ul></li>
+      </ul>
+      <h3>핫 키</h3>
+      <!--fig:v2-join-hot-key-->
+      <ul>
+        <li><b>증상</b>
+          <ul>
+            <li>인기 상품 A를 맡은 서브태스크만 바쁘다</li>
+            <li>그 서브태스크의 상태만 커져 체크포인트 · 복구가 느려진다</li>
+          </ul></li>
+        <li><b>원인</b>
+          <ul>
+            <li>keyBy 때문에 같은 키는 한 서브태스크로만 간다</li>
+            <li>같은 키에 쌓인 레코드가 많으면 짝 하나에 결과가 쌓인 수만큼 나온다</li>
+          </ul></li>
+        <li><b>대응</b>
+          <ul>
+            <li>키에 접미사를 붙여 여러 서브태스크로 나눈다</li>
+            <li>같은 키만 만나므로 반대쪽 레코드는 접미사마다 복제해야 짝을 만난다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul><li>처리가 묶이는 자리는 lookup 조인의 외부 DB 조회와 keyBy 조인의 핫 키 서브태스크다</li><li>시간 · 처리의 대가가 조인마다 다르니 상황마다 어느 조인을 고르는지가 남는다</li></ul></div>
+      <div class="warn"><ul><li>캐시를 켠 lookup 조인은 외부 값이 바뀐 뒤에도 캐시가 만료될 때까지 옛 값을 붙인다</li><li>못 찾은 키도 빈 값으로 캐시한다 (<code>lookup.partial-cache.cache-missing-key</code> 기본값 true)</li></ul></div>
     </section>
 
     <section class="chapter">
       <h2>고르는 기준</h2>
+      <!--fig:v2-join-kinds-->
+      <h3>상황별 조인</h3>
       <div class="table-wrap"><table>
-        <tr><th>상황</th><th>조인</th></tr>
-        <tr><td><ul><li>양쪽 다 이벤트 스트림</li><li>짝이 일정 시간 안에 옴 (클릭 후 30분 안의 주문)</li></ul></td><td>구간 조인</td></tr>
-        <tr><td><ul><li>같은 시간 단위로 묶어 맞춤</li></ul></td><td>윈도우 조인</td></tr>
-        <tr><td><ul><li>이벤트에 "그 시점의" 차원 값을 붙여야 함</li><li>차원도 변경 스트림 (CDC)</li></ul></td><td>temporal 조인</td></tr>
-        <tr><td><ul><li>차원이 DB · 테이블에 있음</li><li>조회 순간의 최신 값이면 충분</li></ul></td><td>lookup 조인</td></tr>
-        <tr><td><ul><li>짝이 언제 올지 모르고 시간 제한도 못 정함</li></ul></td><td>일반 조인 + TTL</td></tr>
+        <tr><th>조인</th><th>상황</th><th>대가</th></tr>
+        <tr><td>구간 조인</td><td><ul><li>양쪽 다 추가만 하는 이벤트 스트림</li><li>짝이 일정 시간 안에 옴</li><li>예: 클릭 후 30분 안의 주문</li></ul></td><td><ul><li>워터마크가 멈추면 상태가 남음</li></ul></td></tr>
+        <tr><td>윈도우 조인</td><td><ul><li>양쪽 다 추가만 하는 스트림</li><li>같은 시간 단위로 묶어 맞춤</li></ul></td><td><ul><li>윈도우 끝에 결과가 몰림</li><li>늦은 레코드는 버림</li></ul></td></tr>
+        <tr><td>temporal 조인</td><td><ul><li>이벤트에 그 시점의 차원 값을 붙임</li><li>차원도 변경 스트림 (CDC)</li></ul></td><td><ul><li>워터마크를 기다려 결과가 늦음</li></ul></td></tr>
+        <tr><td>lookup 조인</td><td><ul><li>차원이 DB · 테이블에 있음</li><li>조회 순간의 최신 값이면 충분</li></ul></td><td><ul><li>조회 지연이 처리 지연</li><li>늦게 생긴 차원은 못 붙음</li></ul></td></tr>
+        <tr><td>일반 조인 + TTL</td><td><ul><li>차원이 아닌 두 스트림의 짝 맞추기</li><li>짝이 오는 시간 범위를 못 정함</li><li>또는 입력이 변경 스트림 (CDC)</li></ul></td><td><ul><li>TTL 뒤에 온 짝은 놓침</li></ul></td></tr>
       </table></div>
-      <h3>TTL과 lookup의 한계</h3>
+      <h3>상태가 클 때: 상태 백엔드</h3>
       <ul>
-        <li><b>TTL</b>
+        <li><b>조인 대기 상태의 자리</b>
           <ul>
-            <li>TTL이 지난 뒤 온 짝은 조인되지 않아 결과가 빠짐</li>
+            <li>클릭 대기 · 주문 대기가 <a href="../flink/state-backend.html">상태 백엔드</a>에 키별로 저장된다</li>
+            <li>서브태스크마다 자기 키 그룹의 대기 상태만 가진다</li>
           </ul></li>
-        <li><b>lookup</b>
+        <li><b>RocksDB</b>
           <ul>
-            <li>차원이 이벤트보다 늦게 들어오면 못 붙음 → <code>LOOKUP</code> 힌트의 재시도로 보완</li>
-            <li>매 레코드 외부 조회라 느림 → 비동기 조회와 캐시로 보완</li>
+            <li>일반 조인 · 넓은 구간 조인은 GB 단위로 커지기 쉽다</li>
+            <li>힙에 안 들어가면 <a href="../flink/state-backend.html#c3">RocksDB</a>를 쓰고 <a href="../flink/rocksdb-internals.html#c6">증분 체크포인트</a>를 함께 켠다</li>
+            <li>RocksDB에서 만료된 값은 <a href="../flink/rocksdb-internals.html#c5">컴팩션</a> 때 디스크에서 실제로 지워진다</li>
           </ul></li>
-        <li><b>temporal</b>
+        <li><b>체크포인트</b>
           <ul>
-            <li>워터마크를 기다려 결과를 내므로 지연이 생김</li>
+            <li>전체 체크포인트와 복구 다운로드는 조인 상태 크기만큼 걸린다</li>
+            <li>증분 체크포인트는 바뀐 부분만 올려 업로드를 줄인다</li>
           </ul></li>
       </ul>
-    </section>
-
-    <section class="chapter">
-      <h2>상태 백엔드와의 관계</h2>
-      <ul>
-        <li><b>조인의 대기 데이터 = 키별 상태</b>
-          <ul>
-            <li><a href="#c1">조인이 상태를 쌓는 이유</a>의 "클릭 대기 · 주문 대기"가 <a href="state-backend.html">상태 백엔드</a>에 키별로 저장됨</li>
-            <li>서브태스크마다 자기 키 그룹의 대기 데이터만 가짐</li>
-          </ul></li>
-        <li><b>상태가 크면 RocksDB</b>
-          <ul>
-            <li>일반 조인 · 넓은 구간 조인은 GB 단위로 커지기 쉬움</li>
-            <li>힙에 안 들어가면 RocksDB, 증분 체크포인트를 같이 켬</li>
-          </ul></li>
-        <li><b>TTL이 디스크를 줄이는 때</b>
-          <ul>
-            <li>RocksDB에서는 만료된 값이 <a href="state-backend.html#c6">컴팩션</a> 때 실제로 지워짐</li>
-          </ul></li>
-        <li><b>상태 크기가 곧 체크포인트 크기</b>
-          <ul>
-            <li>조인 상태가 크면 체크포인트 업로드 · 복구 다운로드가 함께 느려짐</li>
-          </ul></li>
-      </ul>
+      <div class="sum"><ul><li>차원이 아닌 두 스트림을 맞추는데 시간 범위를 못 정하거나 입력이 변경 스트림이면 일반 조인 + TTL을 쓴다</li><li>고른 조인의 상태가 크면 RocksDB와 증분 체크포인트로 받친다</li></ul></div>
     </section>
 
     <section class="chapter">
       <h2>설정 한눈에</h2>
+      <h3><code>table.exec.*</code></h3>
       <div class="table-wrap"><table>
-        <tr><th>설정</th><th>기본값</th><th>설명</th></tr>
-        <tr><td><code>table.exec.state.ttl</code></td><td>0 ms (안 지움)</td><td><ul><li>잡 전체 상태 TTL</li><li>일정 시간 갱신 안 된 상태를 지움</li></ul></td></tr>
-        <tr><td><code>/*+ STATE_TTL('A'='1d', 'B'='12h') */</code></td><td>—</td><td><ul><li>일반 조인 · 집계에 연산자 단위 TTL</li><li>위 잡 전체 값보다 우선</li></ul></td></tr>
-        <tr><td><code>/*+ LOOKUP('table'='B', 'async'='true', …) */</code></td><td>—</td><td><ul><li>lookup 조인의 비동기 · 재시도</li><li>재시도: <code>'retry-predicate'='lookup_miss'</code>, <code>'retry-strategy'='fixed_delay'</code>, <code>'fixed-delay'</code>, <code>'max-attempts'</code>를 함께 지정</li></ul></td></tr>
-        <tr><td><code>lookup.cache</code></td><td>NONE</td><td><ul><li>PARTIAL로 켜면 조회 결과를 캐시</li><li>커넥터 옵션 (JDBC 기준)</li></ul></td></tr>
-        <tr><td><code>lookup.partial-cache.max-rows</code><br><code>lookup.partial-cache.expire-after-write</code></td><td>없음</td><td><ul><li>캐시 크기 · 유효 시간</li></ul></td></tr>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>state.ttl</code></td><td>0 ms (안 지움)</td><td><ul><li>잡 전체 상태 TTL</li><li>갱신 없이 이 시간이 지난 상태를 지움</li></ul></td></tr>
+        <tr><td><code>source.idle-timeout</code></td><td>0 ms (꺼짐)</td><td><ul><li>이 시간 동안 데이터가 없는 소스를 쉼으로 표시</li><li>하류 워터마크가 그 소스를 기다리지 않음</li></ul></td></tr>
+      </table></div>
+      <h3>힌트</h3>
+      <div class="table-wrap"><table>
+        <tr><th>힌트</th><th>하는 일</th></tr>
+        <tr><td><code>STATE_TTL</code></td><td><ul><li>일반 조인 · 그룹 집계의 연산자 TTL</li><li>잡 전체 값 대신 쓰임</li><li>예: <code>'c'='1d', 'o'='12h'</code></li></ul></td></tr>
+        <tr><td><code>LOOKUP</code> 비동기</td><td><ul><li><code>'table'='m'</code>: 필수, 별칭이 있으면 별칭</li><li><code>'async'='true'</code>: 비동기 조회를 고름</li><li><code>'async'</code>를 안 주면 비동기 우선</li></ul></td></tr>
+        <tr><td><code>LOOKUP</code> 재시도</td><td><ul><li><code>'retry-predicate'='lookup_miss'</code>: 못 찾으면 재시도</li><li><code>'retry-strategy'='fixed_delay'</code>와 함께 지정</li><li><code>'fixed-delay'='10s'</code> · <code>'max-attempts'='3'</code>도 함께 지정</li></ul></td></tr>
+      </table></div>
+      <h3><code>lookup.*</code> (lookup 소스 커넥터 옵션, JDBC 등)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>cache</code></td><td>NONE</td><td><ul><li>PARTIAL로 켜면 조회 결과를 캐시</li></ul></td></tr>
+        <tr><td><code>partial-cache.max-rows</code></td><td>없음</td><td><ul><li>캐시에 둘 최대 행 수</li></ul></td></tr>
+        <tr><td><code>partial-cache.expire-after-write</code></td><td>없음</td><td><ul><li>캐시에 쓴 뒤 만료까지 시간</li></ul></td></tr>
+        <tr><td><code>partial-cache.cache-missing-key</code></td><td>true</td><td><ul><li>못 찾은 키도 빈 값으로 캐시</li></ul></td></tr>
       </table></div>
     </section>
 
     <section class="chapter">
       <h2>한 장 요약</h2>
-      <ul>
-        <li><b>원인</b>
+      <ol>
+        <li><b>조인이 상태를 쌓는 이유</b>
           <ul>
-            <li>조인은 짝을 기다리느라 양쪽을 상태에 보관</li>
-            <li>보관 기간이 없으면 상태가 끝없이 커짐</li>
+            <li>짝을 기다리느라 양쪽을 키별 상태에 보관한다</li>
+            <li>지울 기준이 없으면 서로 다른 입력 행만큼 끝없이 커질 수 있다</li>
           </ul></li>
-        <li><b>종류</b>
+        <li><b>일반 조인</b>
           <ul>
-            <li>일반 — 전부 영원히, TTL로 제한</li>
-            <li>구간 · 윈도우 — 시간 범위만, 워터마크로 지움</li>
-            <li>temporal — 차원의 버전만</li>
-            <li>lookup — 상태 없이 외부 조회</li>
+            <li>양쪽 전부를 시간 제한 없이 든다</li>
+            <li>시간으로 지우려면 TTL을 건다</li>
+            <li>TTL 뒤에 온 짝은 놓친다</li>
           </ul></li>
-        <li><b>병목</b>
+        <li><b>시간 조건으로 지우는 조인</b>
           <ul>
-            <li>일반 · 구간 · temporal — 상태가 커지거나 워터마크가 멈춰 안 지워짐</li>
-            <li>lookup — 외부 조회 지연이 백프레셔로 번짐</li>
-            <li>공통 — 핫 키가 한 서브태스크에 몰림</li>
+            <li>이벤트 시간 구간 · 윈도우 조인은 워터마크가 범위를 지나면 지운다</li>
           </ul></li>
-        <li><b>상태 백엔드</b>
+        <li><b>차원을 붙이는 조인</b>
           <ul>
-            <li>조인 대기 데이터가 곧 키별 상태 → 크면 RocksDB + 증분 체크포인트</li>
+            <li>temporal 조인은 차원의 버전과 결과 대기 레코드를 든다</li>
+            <li>lookup 조인은 상태 없이 외부를 조회한다</li>
           </ul></li>
-        <li><b>고르기</b>
+        <li><b>시간이 막힐 때</b>
           <ul>
-            <li>짝이 오는 시간을 알면 구간 조인, 차원이면 temporal · lookup</li>
-            <li>TTL은 늦게 온 짝을 놓치는 대가가 있음</li>
+            <li>워터마크가 멈추면 상태 · 결과가 묶인다</li>
+            <li>윈도우 마감 때 결과가 몰린다</li>
           </ul></li>
-      </ul>
+        <li><b>처리가 몰릴 때</b>
+          <ul>
+            <li>외부 조회 지연은 백프레셔로 번진다</li>
+            <li>keyBy로 키를 모으는 조인은 핫 키가 한 서브태스크에 몰린다</li>
+          </ul></li>
+        <li><b>고르는 기준</b>
+          <ul>
+            <li>추가만 하는 스트림끼리 짝이 오는 시간을 알면 구간 · 윈도우 조인을 고른다</li>
+            <li>차원을 붙이면 temporal · lookup 조인을 고른다</li>
+            <li>차원이 아닌 두 스트림을 맞추는데 시간 범위를 못 정하거나 입력이 변경 스트림이면 일반 조인 + TTL을 쓴다</li>
+            <li>상태가 크면 RocksDB + 증분 체크포인트</li>
+          </ul></li>
+      </ol>
+      <div class="next"><ul><li>이어지는 내용은 <a href="../flink/sink-exactly-once.html">싱크의 exactly-once</a></li></ul></div>
     </section>

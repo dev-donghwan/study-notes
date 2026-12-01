@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flink 메모리 설정 · 공부 노트</title>
+<meta name="description" content="TaskManager · JobManager 메모리 컴포넌트의 크기가 어떤 순서로 계산되고, 어떤 값을 바꾸면 어느 칸이 움직이며, 모자랄 때 무엇을 바꾸는지">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="../index.html">공부 노트</a>
+  <a class="crumb" href="index.html">/ Flink</a>
+  <span class="spacer"></span>
+  <button class="theme-btn" type="button">다크 모드</button>
+</header>
+
+<div class="layout">
+  <nav class="toc" aria-label="목차">
+    <div class="toc-title">목차</div>
+    <ol>
+      <li><a href="#c1">1. 계산 순서</a></li>
+      <li><a href="#c2">2. 움직이는 칸</a></li>
+      <li><a href="#c3">3. 나머지가 바뀔 때</a></li>
+      <li><a href="#c4">4. 메모리 부족</a></li>
+      <li><a href="#c5">5. 설정 한눈에</a></li>
+      <li><a href="#c6">6. 한 장 요약</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <div class="doc-head">
+      <h1>Flink 메모리 설정</h1>
+      <p>process.size 하나에서 컴포넌트 크기가 계산되는 순서부터, 값을 바꿀 때 움직이는 칸과 메모리가 모자랄 때 바꿀 설정까지 따라간다.</p>
+    </div>
+
+    <section class="chapter" id="c1">
+      <h2><span class="no">1</span>process.size 하나가 나뉘는 순서</h2>
+      <div class="sub"><h3>Total Process Memory와 Total Flink Memory</h3>
+      <ul>
+        <li><b>Total Process Memory</b>
+          <ul>
+            <li>TM(TaskManager) 프로세스 하나가 쓰는 메모리 전부</li>
+            <li>보통 <code>taskmanager.memory.process.size</code> 하나만 준다</li>
+          </ul></li>
+        <li><b>Total Flink Memory</b>
+          <ul>
+            <li>Total Process Memory에서 JVM 몫(JVM Metaspace · JVM Overhead)을 뺀 것</li>
+            <li>Managed · Network · Framework · Task 칸으로 다시 나뉜다</li>
+            <li>칸마다 담는 것과 JVM 한도는 <a href="../flink/resource.html">리소스 구조</a></li>
+            <li>JM(JobManager)도 같은 구조를 더 단순하게 쓴다</li>
+          </ul></li>
+      </ul></div>
+      <div class="sub"><h3>TaskManager 계산 순서 (process.size 4096m 예, 그림 칸 폭은 크기와 무관)</h3>
+      <div class="fig"><svg viewBox="-8 -7 752 267" style="max-width:752px;margin:0 auto" role="img" aria-label="TaskManager 메모리 계산 순서"><defs><marker id="f5682091-sub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--sub)"/></marker><marker id="f5682091-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--acc)"/></marker><marker id="f5682091-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--ok)"/></marker><marker id="f5682091-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--warn)"/></marker><marker id="f5682091-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" style="fill:var(--bad)"/></marker></defs><rect x="20" y="92" width="80" height="64" rx="6" style="fill:var(--soft);stroke:var(--sub)" stroke-width="1.5" opacity="1"/><text x="60.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">JVM</text><text x="60.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Overhead</text><rect x="108" y="92" width="80" height="64" rx="6" style="fill:var(--soft);stroke:var(--sub)" stroke-width="1.5" opacity="1"/><text x="148.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">JVM</text><text x="148.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Metaspace</text><rect x="196" y="92" width="80" height="64" rx="6" style="fill:var(--accbg);stroke:var(--acc)" stroke-width="1.5" opacity="1"/><text x="236.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Managed</text><text x="236.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Memory</text><rect x="284" y="92" width="80" height="64" rx="6" style="fill:var(--accbg);stroke:var(--acc)" stroke-width="1.5" opacity="1"/><text x="324.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Network</text><text x="324.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Memory</text><rect x="372" y="92" width="80" height="64" rx="6" style="fill:var(--accbg);stroke:var(--acc)" stroke-width="1.5" opacity="1"/><text x="412.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Framework</text><text x="412.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Off-heap</text><rect x="460" y="92" width="80" height="64" rx="6" style="fill:var(--accbg);stroke:var(--acc)" stroke-width="1.5" opacity="1"/><text x="500.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Task</text><text x="500.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Off-heap</text><rect x="548" y="92" width="80" height="64" rx="6" style="fill:var(--okbg);stroke:var(--ok)" stroke-width="1.5" opacity="1"/><text x="588.0" y="120.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Framework</text><text x="588.0" y="137.0" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Heap</text><rect x="636" y="92" width="80" height="64" rx="6" style="fill:var(--okbg);stroke:var(--ok)" stroke-width="1.5" opacity="1"/><text x="676.0" y="128.5" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Task Heap</text><path d="M20,44 L20,36 L716,36 L716,44" fill="none" style="stroke:var(--sub)" stroke-width="1.4"/><text x="368.0" y="28" font-size="12.5" style="fill:var(--sub)" font-weight="700" text-anchor="middle" opacity="1">Total Process Memory (taskmanager.memory.process.size)</text><path d="M196,82 L196,74 L716,74 L716,82" fill="none" style="stroke:var(--ink)" stroke-width="1.4"/><text x="456.0" y="66" font-size="12.5" style="fill:var(--ink)" font-weight="700" text-anchor="middle" opacity="1">Total Flink Memory (taskmanager.memory.flink.size)</text><path d="M20,162 L20,170 L188,170 L188,162" fill="none" style="stroke:var(--warn)" stroke-width="1.4"/><text x="104.0" y="188" font-size="12.5" style="fill:var(--warn)" font-weight="700" text-anchor="middle" opacity="1"></text><circle cx="104.0" cy="190" r="11" style="fill:var(--warn)"/><text x="104.0" y="194.5" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">1</text><path d="M196,162 L196,170 L628,170 L628,162" fill="none" style="stroke:var(--warn)" stroke-width="1.4"/><text x="412.0" y="188" font-size="12.5" style="fill:var(--warn)" font-weight="700" text-anchor="middle" opacity="1"></text><circle cx="412.0" cy="190" r="11" style="fill:var(--warn)"/><text x="412.0" y="194.5" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">2</text><path d="M636,162 L636,170 L716,170 L716,162" fill="none" style="stroke:var(--warn)" stroke-width="1.4"/><text x="676.0" y="188" font-size="12.5" style="fill:var(--warn)" font-weight="700" text-anchor="middle" opacity="1"></text><circle cx="676.0" cy="190" r="11" style="fill:var(--warn)"/><text x="676.0" y="194.5" font-size="12" fill="#fff" font-weight="700" text-anchor="middle">3</text><path d="M196,208 L196,216 L540,216 L540,208" fill="none" style="stroke:var(--acc)" stroke-width="1.4"/><text x="368.0" y="234" font-size="12.5" style="fill:var(--acc)" font-weight="700" text-anchor="middle" opacity="1">Total Flink Memory 중 Off-heap</text><path d="M548,208 L548,216 L716,216 L716,208" fill="none" style="stroke:var(--ok)" stroke-width="1.4"/><text x="632.0" y="234" font-size="12.5" style="fill:var(--ok)" font-weight="700" text-anchor="middle" opacity="1">JVM Heap</text></svg></div>
+      <ol>
+        <li><b>JVM 몫 떼기</b>
+          <ul>
+            <li>JVM Overhead = Total Process Memory × 0.1 → 409.6MB</li>
+            <li>그 값이 192MB ~ 1GB 밖이면 최소 · 최대값으로 자른다</li>
+            <li>JVM Metaspace = 고정 256MB</li>
+            <li>남은 3430.4MB가 Total Flink Memory다</li>
+          </ul></li>
+        <li><b>비율 · 고정 칸 떼기</b>
+          <ul>
+            <li>Managed = Total Flink Memory × 0.4 → 1372.16MB</li>
+            <li>Network = Total Flink Memory × 0.1 → 343.04MB (최소 64MB)</li>
+            <li>고정: Framework Heap · Off-heap 각 128MB와 Task Off-heap 0</li>
+            <li>다섯 칸은 서로 기대지 않아 떼는 순서가 결과를 바꾸지 않는다</li>
+          </ul></li>
+        <li><b>나머지를 Task Heap으로</b>
+          <ul>
+            <li>Task Heap = Total Flink Memory − ②의 다섯 칸 → 1459.2MB</li>
+            <li><code>task.heap.size</code>를 주지 않으면 Task Heap은 계산으로만 정해진다</li>
+          </ul></li>
+      </ol></div>
+      <div class="sub"><h3>JVM 인자로 넘어가는 크기 (4096m)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>JVM 인자</th><th>더하는 칸</th><th>크기 (MB)</th></tr>
+        <tr><td><code>-Xmx</code> · <code>-Xms</code></td><td><ul><li>Framework Heap + Task Heap</li></ul></td><td>1587.2</td></tr>
+        <tr><td><code>-XX:MaxDirectMemorySize</code></td><td><ul><li>Framework Off-heap + Task Off-heap + Network</li><li>direct: 힙 밖에 잡는 NIO 버퍼</li><li>Managed는 이 한도에 들지 않음</li></ul></td><td>471.04</td></tr>
+        <tr><td><code>-XX:MaxMetaspaceSize</code></td><td><ul><li>JVM Metaspace</li></ul></td><td>256</td></tr>
+      </table></div></div>
+      <div class="sub"><h3>JobManager 계산 순서 (process.size 1600m, 로컬 JM <code>-Xmx</code>로 확인)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>컴포넌트</th><th>크기 (MB)</th><th>계산</th></tr>
+        <tr><td>JVM Overhead</td><td>192</td><td>1600 × 0.1 = 160 → 최소 192</td></tr>
+        <tr><td>JVM Metaspace</td><td>256</td><td>고정</td></tr>
+        <tr><td>Total Flink Memory</td><td>1152</td><td>1600 − 192 − 256</td></tr>
+        <tr><td>Off-heap Memory</td><td>128</td><td>고정</td></tr>
+        <tr><td>JVM Heap</td><td>1024</td><td>1152 − 128 = <code>-Xmx</code></td></tr>
+      </table></div></div>
+      <div class="sum"><ul>
+        <li><code>task.heap.size</code>를 주지 않으면 비율 · 고정 칸을 떼고 남는 것이 Task Heap이다</li>
+        <li>전체 크기나 비율을 바꾸면 어느 칸이 움직이는지가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter" id="c2">
+      <h2><span class="no">2</span>값을 바꾸면 움직이는 칸</h2>
+      <div class="sub"><h3>세 설정의 계산 결과 (열 = process.size, MB, Flink 2.2 소스 순서 · 로컬 2.2.1 REST <code>memoryConfiguration</code>으로 확인)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>컴포넌트</th><th>1728m (배포판 기본)</th><th>4096m</th><th>4096m · Managed 0.1</th></tr>
+        <tr><td>JVM Overhead</td><td>192</td><td>409.6</td><td>409.6</td></tr>
+        <tr><td>Total Flink Memory</td><td>1280</td><td>3430.4</td><td>3430.4</td></tr>
+        <tr><td>Managed Memory</td><td>512</td><td>1372.16</td><td>343.04</td></tr>
+        <tr><td>Network Memory</td><td>128</td><td>343.04</td><td>343.04</td></tr>
+        <tr><td>Task Heap</td><td>384</td><td>1459.2</td><td>2488.32</td></tr>
+        <tr><td><code>-Xmx</code></td><td>512</td><td>1587.2</td><td>2616.32</td></tr>
+        <tr><td><code>MaxDirectMemorySize</code></td><td>256</td><td>471.04</td><td>471.04</td></tr>
+      </table></div></div>
+      <div class="sub"><h3>Managed 비율 0.4 → 0.1</h3>
+      <ul>
+        <li>줄어든 1029.12MB가 그대로 Task Heap으로 간다</li>
+        <li>Task Heap이 나머지라 다른 칸이 준 만큼 받는다</li>
+        <li>Managed를 쓰는 곳: 정렬 · 해시 테이블 연산자, RocksDB, Python 프로세스</li>
+        <li>공식 문서: 상태 없는 잡 · HashMap이면 Managed를 0으로 둔다 (<a href="../flink/state-backend.html#c3">HashMap</a>)</li>
+      </ul></div>
+      <div class="sub"><h3>하한에 걸린 JVM Overhead (1728m)</h3>
+      <ul>
+        <li>1728 × 0.1 = 172.8MB라 하한 192MB로 올라간다</li>
+        <li>하한이 있어 작은 TM일수록 JVM Overhead의 비중이 10%보다 커진다</li>
+        <li>Network도 비율로 낸 값이 64MB보다 작으면 64MB가 된다</li>
+      </ul></div>
+      <div class="sub"><h3>슬롯 수와 슬롯당 Managed (4096m)</h3>
+      <ul>
+        <li><b>슬롯당 Managed</b>
+          <ul>
+            <li>슬롯: 서브태스크가 놓이는 TM 자원의 칸 (<a href="../flink/job-lifecycle.html#c6">슬롯</a>)</li>
+            <li>Managed는 슬롯 수로 똑같이 나뉜다: 슬롯 2개면 686.08MB씩</li>
+            <li>슬롯끼리 나누는 것은 Managed뿐이다 (<a href="../flink/resource.html">리소스 구조</a>)</li>
+          </ul></li>
+        <li><b>TM당 슬롯 1개</b>
+          <ul>
+            <li>얻는 것: 서브태스크 묶음마다 JVM이 따로라 격리가 가장 좋다</li>
+            <li>잃는 것: JVM 공통 비용(Framework · Metaspace · Overhead)을 TM마다 낸다</li>
+          </ul></li>
+        <li><b>TM당 슬롯 여러 개</b>
+          <ul>
+            <li>얻는 것: JVM 공통 비용과 TCP 연결 · 하트비트를 나눠 낸다</li>
+            <li>잃는 것: 슬롯당 Managed가 작다</li>
+            <li>잃는 것: 힙 · CPU를 같이 써 서로 영향을 준다</li>
+          </ul></li>
+      </ul></div>
+      <div class="sum"><ul>
+        <li>Task Heap을 직접 주지 않으면 비율을 바꾼 차이를 Task Heap이 받는다</li>
+        <li>process.size 대신 다른 값을 주면 나머지가 어디로 가는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>Managed · Network 비율을 올리면 Task Heap이 줄어 힙 OOM이 날 수 있다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter" id="c3">
+      <h2><span class="no">3</span>나머지를 받는 칸이 바뀔 때</h2>
+      <div class="sub"><h3>주는 값에 따라 바뀌는 나머지 (키 앞 <code>taskmanager.memory.</code> 생략)</h3>
+      <ul>
+        <li><b><code>process.size</code>나 <code>flink.size</code>만</b>
+          <ul>
+            <li>나머지는 Task Heap이다 (<a href="#c1">계산 순서</a> 그대로)</li>
+            <li><code>flink.size</code>만이면 Overhead = (<code>flink.size</code> + Metaspace) × 0.1 / 0.9</li>
+            <li>이렇게 낸 Overhead도 192MB ~ 1GB로 자른다</li>
+            <li>Total Process Memory = <code>flink.size</code> + Metaspace + Overhead</li>
+          </ul></li>
+        <li><b><code>task.heap.size</code> + 전체 크기(<code>process.size</code>나 <code>flink.size</code>)</b>
+          <ul>
+            <li>나머지는 Network: Managed를 비율로 먼저 떼고 남은 것</li>
+            <li><a href="#c1">계산 순서</a> ③ "나머지를 Task Heap으로"가 여기서 깨진다</li>
+          </ul></li>
+        <li><b><code>task.heap.size</code> + <code>managed.size</code></b>
+          <ul>
+            <li>Network = 다른 칸 합 × 0.1 / 0.9 (64MB 이상)</li>
+            <li>칸을 더해 Total Flink Memory를 낸다</li>
+            <li><code>process.size</code>도 주면 JVM Overhead가 나머지를 받는다</li>
+            <li><code>flink.size</code>도 주면 Network가 나머지를 받는다</li>
+          </ul></li>
+        <li><b><code>process.size</code> + <code>flink.size</code></b>
+          <ul>
+            <li>JVM Overhead가 나머지를 받는다: 두 값의 차이 − Metaspace</li>
+          </ul></li>
+      </ul></div>
+      <div class="sub"><h3>설정 오류 (<code>IllegalConfigurationException</code>)</h3>
+      <ul>
+        <li>떼어 낸 칸의 합이 Total Flink Memory를 넘으면 설정 오류</li>
+        <li>나머지로 받은 Network가 최소 · 최대를 벗어나면 설정 오류</li>
+        <li>나머지로 받은 Overhead가 192MB ~ 1GB를 벗어나도 설정 오류</li>
+        <li>전체 크기도 <code>task.heap.size</code> + <code>managed.size</code>도 없으면 설정 오류</li>
+        <li>설정 오류 이름: <code>IllegalConfigurationException</code></li>
+      </ul></div>
+      <div class="sub"><h3>배포 방식별로 주는 값</h3>
+      <div class="table-wrap"><table>
+        <tr><th>배포</th><th>주는 값</th><th>왜</th></tr>
+        <tr><td>컨테이너 (쿠버네티스 · YARN)</td><td><ul><li><code>process.size</code></li></ul></td><td><ul><li>요청하는 컨테이너 크기와 같은 값임</li><li>컨테이너 메모리 한도에 맞춤</li></ul></td></tr>
+        <tr><td>standalone (장비에 직접 띄움)</td><td><ul><li><code>flink.size</code> 또는 그 칸들</li></ul></td><td><ul><li>JVM Overhead는 Flink가 통제하지 않음</li><li>장비의 실제 메모리만 의미가 있음</li></ul></td></tr>
+      </table></div></div>
+      <div class="sum"><ul>
+        <li>전체 크기와 Task Heap만 주면 Network가 나머지를 받는다</li>
+        <li>컨테이너에서 <code>process.size</code>로 정한 칸이 모자라면 어느 설정을 늘릴지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li><code>flink.size</code>만 주면 파드가 그 값보다 JVM 몫만큼 크게 뜬다</li>
+        <li><code>process.size</code>와 <code>flink.size</code>를 함께 주면 설정 충돌로 배포가 실패할 수 있다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter" id="c4">
+      <h2><span class="no">4</span>메모리가 모자랄 때 바꿀 설정</h2>
+      <div class="sub"><h3>증상별 설정 (키 앞 <code>taskmanager.memory.</code> · <code>jobmanager.memory.</code> 생략)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>보이는 것 (<code>OutOfMemoryError:</code> 뒤의 말)</th><th>모자란 칸</th><th>늘릴 설정</th></tr>
+        <tr><td><ul><li><code>Java heap space</code></li><li>그 전에 GC가 길어짐</li></ul></td><td><ul><li>Task Heap</li></ul></td><td><ul><li><code>process.size</code></li><li><code>task.heap.size</code></li><li>Managed 비율 낮춤</li></ul></td></tr>
+        <tr><td><ul><li><code>Direct buffer memory</code></li></ul></td><td><ul><li>direct 한도</li><li>또는 direct 메모리 누수</li></ul></td><td><ul><li><code>task.off-heap.size</code></li></ul></td></tr>
+        <tr><td><ul><li><code>Metaspace</code></li><li>여러 잡을 올리는 세션 클러스터에서 잦음</li><li>언로드 못 한 클래스가 쌓임</li></ul></td><td><ul><li>JVM Metaspace</li></ul></td><td><ul><li><code>jvm-metaspace.size</code></li></ul></td></tr>
+        <tr><td><ul><li>OOM이 아닌 <code>IOException</code></li><li>network buffers 부족으로 태스크 실패</li></ul></td><td><ul><li>Network</li></ul></td><td><ul><li><code>network.fraction</code></li><li><code>network.min</code></li><li><code>network.max</code></li></ul></td></tr>
+        <tr><td><ul><li>오류 없이 죽음 (OOMKilled)</li></ul></td><td><ul><li>칸 밖 native</li></ul></td><td><ul><li><code>jvm-overhead.*</code></li></ul></td></tr>
+        <tr><td><ul><li>JM의 <code>Java heap space</code></li></ul></td><td><ul><li>JM JVM Heap</li></ul></td><td><ul><li>JM <code>process.size</code></li></ul></td></tr>
+      </table></div></div>
+      <div class="sub"><h3>OOMKilled 원인 (칸 밖 native: JVM 한도 밖에서 어느 칸에도 안 잡힌 메모리)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>원인</th><th>해 볼 대응</th></tr>
+        <tr><td><ul><li>RocksDB 메모리 제어(<code>memory.managed</code>)를 끔</li><li>RocksDB가 Managed 몫을 넘음 (<a href="../flink/rocksdb-internals.html#c4">RocksDB 메모리</a>)</li></ul></td><td><ul><li>Managed를 늘려 볼 수 있다</li></ul></td></tr>
+        <tr><td><ul><li>제어를 켜도 세이브포인트 · 전체 체크포인트 때 늘어남</li><li>glibc(리눅스 C 라이브러리) 할당기 탓일 수 있음</li></ul></td><td><ul><li>TM 환경 변수 <code>MALLOC_ARENA_MAX=1</code>을 줘 볼 수 있다</li></ul></td></tr>
+        <tr><td><ul><li>사용자 코드 · 라이브러리가 native 메모리를 따로 잡음</li></ul></td><td><ul><li><code>task.off-heap.size</code>로 그 몫을 잡아 볼 수 있다</li></ul></td></tr>
+        <tr><td><ul><li>원인을 못 좁힘</li></ul></td><td><ul><li>JVM Overhead를 늘려 볼 수 있다</li></ul></td></tr>
+      </table></div></div>
+      <div class="sub"><h3>JM JVM Heap을 쓰는 곳</h3>
+      <ul>
+        <li>쓰는 곳: 프레임워크 · 잡 제출 때 도는 사용자 코드 · 체크포인트 완료 콜백</li>
+        <li>실행 중인 잡 수와 잡 구조(병렬도 · 연산자 수)를 따라 커진다</li>
+        <li>20kb 미만 상태 조각은 체크포인트 메타데이터에 실려 JM 메모리에 남아 힙을 키운다</li>
+      </ul></div>
+      <div class="sum"><ul>
+        <li>오류 이름이 보통 모자란 칸을 가리킨다</li>
+        <li>오류 없이 OOMKilled면 칸 밖 native를 의심한다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>버퍼에 쌓이는 양은 Network 크기가 아니라 버퍼 수와 <code>segment-size</code>로 정한다</li>
+        <li>버퍼에 쌓인 데이터가 체크포인트를 늦추면 buffer debloating (<a href="../flink/checkpoint.html#c7">느려지는 곳</a>)</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter" id="c5">
+      <h2><span class="no">5</span>설정 한눈에</h2>
+      <div class="sub"><h3><code>taskmanager.memory.*</code> 크기</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>process.size</code></td><td>없음</td><td><ul><li>Total Process Memory</li><li>배포판 <code>config.yaml</code>에는 1728m</li></ul></td></tr>
+        <tr><td><code>flink.size</code></td><td>없음</td><td><ul><li>Total Flink Memory로 줄 때</li></ul></td></tr>
+        <tr><td><code>task.heap.size</code></td><td>없음</td><td><ul><li>Task Heap을 직접 줄 때</li></ul></td></tr>
+        <tr><td><code>managed.size</code></td><td>없음</td><td><ul><li>주면 비율 대신 이 값</li></ul></td></tr>
+        <tr><td><code>jvm-metaspace.size</code></td><td>256mb</td><td><ul><li>JVM Metaspace</li></ul></td></tr>
+        <tr><td><code>framework.heap.size</code></td><td>128mb</td><td><ul><li>Framework Heap</li></ul></td></tr>
+        <tr><td><code>framework.off-heap.size</code></td><td>128mb</td><td><ul><li>Framework Off-heap</li></ul></td></tr>
+        <tr><td><code>task.off-heap.size</code></td><td>0</td><td><ul><li>Task Off-heap</li></ul></td></tr>
+      </table></div></div>
+      <div class="sub"><h3><code>taskmanager.memory.*</code> 비율 · 범위</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>jvm-overhead.fraction</code></td><td><ul><li>0.1</li></ul></td><td><ul><li>Total Process Memory 기준</li></ul></td></tr>
+        <tr><td><code>jvm-overhead.min</code> · <code>.max</code></td><td><ul><li>192mb</li><li>1gb</li></ul></td><td><ul><li>Overhead를 자르는 범위</li></ul></td></tr>
+        <tr><td><code>managed.fraction</code></td><td><ul><li>0.4</li></ul></td><td><ul><li>Total Flink Memory 기준</li><li>상태 없는 잡 · HashMap이면 0</li></ul></td></tr>
+        <tr><td><code>network.fraction</code></td><td><ul><li>0.1</li></ul></td><td><ul><li>Total Flink Memory 기준</li></ul></td></tr>
+        <tr><td><code>network.min</code> · <code>.max</code></td><td><ul><li>64mb</li><li>제한 없음</li></ul></td><td><ul><li>Network를 자르는 범위</li></ul></td></tr>
+        <tr><td><code>managed.consumer-weights</code></td><td><ul><li>OPERATOR:70</li><li>STATE_BACKEND:70</li><li>PYTHON:30</li></ul></td><td><ul><li>슬롯 몫을 소비자끼리 나누는 비율</li></ul></td></tr>
+      </table></div></div>
+      <div class="sub"><h3>슬롯 · 상태 백엔드 · 버퍼 · 체크포인트 · JM</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>taskmanager.numberOfTaskSlots</code></td><td><ul><li>기본값: 1</li><li>TM당 슬롯 수</li><li>보통 코어 수나 그 절반</li></ul></td></tr>
+        <tr><td><code>state.backend.rocksdb.</code><br><code>memory.managed</code></td><td><ul><li>기본값: true</li><li>RocksDB가 Managed 몫 안에서 메모리를 잡음</li></ul></td></tr>
+        <tr><td><code>state.backend.forst.</code><br><code>memory.managed</code></td><td><ul><li>기본값: true</li><li>ForSt(Flink 2.x의 분리형 상태 백엔드)도 같은 방식</li></ul></td></tr>
+        <tr><td><code>taskmanager.network.memory.</code><br><code>buffer-debloat.enabled</code></td><td><ul><li>기본값: false</li><li>in-flight 양을 처리량에 맞춤</li></ul></td></tr>
+        <tr><td><code>taskmanager.memory.segment-size</code></td><td><ul><li>기본값: 32kb</li><li>네트워크 버퍼 한 칸</li></ul></td></tr>
+        <tr><td><code>execution.checkpointing.</code><br><code>data-inline-threshold</code></td><td><ul><li>기본값: 20kb</li><li>이보다 작은 상태 조각은 메타데이터에 실림</li></ul></td></tr>
+        <tr><td><code>jobmanager.memory.process.size</code></td><td><ul><li>기본값: 없음</li><li>배포판 <code>config.yaml</code>에는 1600m</li></ul></td></tr>
+        <tr><td><code>jobmanager.memory.off-heap.size</code></td><td><ul><li>기본값: 128mb</li><li>JM Off-heap Memory</li></ul></td></tr>
+      </table></div></div>
+      </section>
+
+    <section class="chapter" id="c6">
+      <h2><span class="no">6</span>한 장 요약</h2>
+      <ol>
+        <li><b>계산 순서</b>
+          <ul>
+            <li><code>process.size</code>만 주면 JVM 몫을 떼어 Total Flink Memory를 낸다</li>
+            <li><code>task.heap.size</code>를 주지 않으면 비율 · 고정 칸을 떼고 남은 것이 Task Heap이다</li>
+          </ul></li>
+        <li><b>움직이는 칸</b>
+          <ul>
+            <li>Task Heap을 직접 주지 않으면 비율 차이를 Task Heap이 받는다</li>
+            <li>상태 없는 잡이나 HashMap이면 Managed를 0으로 둬 Task Heap으로 돌린다</li>
+          </ul></li>
+        <li><b>나머지를 받는 칸이 바뀔 때</b>
+          <ul>
+            <li>전체 크기와 Task Heap만 주면 Network가 나머지를 받는다</li>
+            <li>컨테이너에서는 크기를 <code>process.size</code>로 주는 것이 공식 권장이다</li>
+          </ul></li>
+        <li><b>모자랄 때</b>
+          <ul>
+            <li>오류 이름이 보통 모자란 칸을 가리킨다</li>
+            <li>오류 없이 OOMKilled면 칸 밖 native 메모리를 의심한다</li>
+          </ul></li>
+      </ol>
+      <div class="next"><ul><li>이어지는 내용은 <a href="../flink/join.html">조인과 상태</a></li></ul></div>
+    </section>
+
+    <nav class="pager">
+      <a href="resource.html"><small>← 이전</small>리소스 구조</a>
+      <a href="join.html" style="text-align:right"><small>다음 →</small>조인과 상태</a>
+    </nav>
+  </main>
+</div>
+<footer class="site-foot">© 2026 dev-donghwan · <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/deed.ko" rel="license noopener" target="_blank">CC BY-NC-ND 4.0</a> · 출처를 밝히면 공유할 수 있고, 상업적 이용과 변경은 허락하지 않습니다.</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

@@ -1,238 +1,232 @@
 <!--
-title: 상태 백엔드와 캐싱
-description: Flink 상태가 어디에 어떻게 저장되고 읽히는지 — HashMap, RocksDB, LSM, 블록 캐시, 증분 체크포인트
-lead: Flink 연산자가 들고 있는 상태가 어디에 어떻게 저장되고, 어떻게 읽히며, 체크포인트로 어떻게 넘어가는지 따라간다.
+title: Flink 상태 백엔드
+description: 연산자 상태를 현재 키로 읽고 쓰는 방법, 서브태스크마다 따로인 백엔드, HashMap과 RocksDB, 체크포인트로 올리기와 복원
+lead: 연산자가 키마다 들고 있는 상태를 어디에 두고 어떻게 읽고 쓰며, 장애에 대비해 체크포인트로 TM 밖에 어떻게 옮기는지 따라간다.
 -->
 
     <section class="chapter">
-      <h2>상태 백엔드란</h2>
-      <!--fig:backend-overview-->
+      <h2>상태와 현재 키</h2>
+      <h3>상태와 상태 백엔드</h3>
       <ul>
         <li><b>상태</b>
           <ul>
             <li>연산자가 다음 레코드를 처리하려고 들고 있는 값</li>
-            <li>형태는 값 하나(<code>ValueState</code>), 목록(<code>ListState</code>), 맵(<code>MapState</code>) 등</li>
+            <li>형태: 값 하나(<code>ValueState</code>) · 목록(<code>ListState</code>) · 맵(<code>MapState</code>) 등</li>
           </ul></li>
         <li><b>상태 백엔드</b>
           <ul>
             <li>그 상태를 어디에 두고 어떻게 읽고 쓸지 맡는 저장소</li>
-            <li>TaskManager 안에, <b>서브태스크마다 자기 영역이 따로</b> 있다
-              <ul>
-                <li>keyBy로 같은 키는 항상 같은 서브태스크로 간다</li>
-                <li>각 서브태스크는 자기 키 그룹의 상태만 가진다 (<a href="#c3">서브태스크마다 따로</a>)</li>
-              </ul></li>
             <li>사용자 코드는 <code>value()</code>로 꺼내고 <code>update()</code>로 넣기만 한다</li>
-            <li>꺼낼 때 키를 넘기지 않는다 — Flink가 레코드의 키(상품 A)를 <b>현재 키</b>로 먼저 정해 두고, 백엔드는 그 키의 칸을 돌려준다</li>
-            <li>그래서 <code>count</code>는 변수 하나처럼 보여도, 현재 키에 따라 다른 칸을 가리키는 <b>키별 저장소의 창구</b>다</li>
           </ul></li>
       </ul>
+      <h3>현재 키로 읽고 쓰기 (상품별 클릭 수 예)</h3>
+      <!--fig:v2-state-access-->
+      <ol>
+        <li><b>현재 키 정하기</b>
+          <ul>
+            <li>레코드가 오면 Flink가 그 레코드의 키(상품 A)를 현재 키로 정해 둔다</li>
+            <li>그래서 <code>value()</code>에 키를 넘기지 않는다</li>
+          </ul></li>
+        <li><b>꺼내기</b>
+          <ul>
+            <li><code>count.value()</code>는 현재 키의 칸(상품 A = 2)을 돌려준다</li>
+          </ul></li>
+        <li><b>넣기</b>
+          <ul>
+            <li><code>count.update(c + 1)</code>은 같은 칸에 3을 쓴다</li>
+            <li>다음 레코드가 상품 B면 같은 <code>count</code>가 B의 칸(5)을 가리킨다</li>
+          </ul></li>
+      </ol>
       <h3>연산별 상태 접근</h3>
       <div class="table-wrap"><table>
-        <tr><th>상황</th><th>① 꺼내는 것</th><th>② 넣는 것</th></tr>
+        <tr><th>연산</th><th>꺼내는 것</th><th>넣는 것</th></tr>
         <tr><td>분당 클릭 수 집계</td><td><ul><li>이 상품 · 이 윈도우의 지금까지 합계</li></ul></td><td><ul><li>합계 + 1</li></ul></td></tr>
         <tr><td>클릭 × 주문 조인</td><td><ul><li>같은 키로 기다리던 상대 레코드</li></ul></td><td><ul><li>짝이 없으면 이 레코드를 대기에 추가</li><li>짝을 찾으면 대기에서 지움</li></ul></td></tr>
         <tr><td>로그 ID 중복 제거</td><td><ul><li>이 ID를 본 적이 있나</li></ul></td><td><ul><li>처음이면 ID를 기록</li></ul></td></tr>
         <tr><td>30분 무활동 세션 종료</td><td><ul><li>이 사용자의 세션 값</li></ul></td><td><ul><li>세션 값 갱신</li><li>30분 뒤 타이머 다시 예약</li></ul></td></tr>
+        <tr><td>map · filter</td><td><ul><li>없음 (레코드 하나만 보고 끝남)</li></ul></td><td><ul><li>없음</li></ul></td></tr>
       </table></div>
-      <ul class="figcap"><li>map · filter처럼 레코드 하나만 보고 끝나는 연산은 백엔드에 묻지 않는다</li><li>그림의 ③ ④는 <a href="#c8">체크포인트와의 연결</a>에서 다룬다</li></ul>
-    </section>
-
-    <section class="chapter">
-      <h2 data-toc="종류: HashMap · RocksDB">종류: HashMap과 RocksDB</h2>
-      <p class="lead">대표적인 상태 백엔드는 두 가지 — 처리 중 상태를 JVM 힙에 두는 HashMap, 로컬 디스크에 두는 RocksDB.</p>
-      <div class="table-wrap"><table>
-        <tr><th></th><th>HashMap</th><th>RocksDB</th></tr>
-        <tr><td>상태 위치</td><td><ul><li>JVM 힙</li><li>자바 객체 그대로</li></ul></td><td><ul><li>TM 로컬 디스크 + 네이티브 메모리</li><li>바이트로 직렬화</li></ul></td></tr>
-        <tr><td>읽기 · 쓰기</td><td><ul><li>해시맵 조회 한 번 → 빠름</li></ul></td><td><ul><li>매번 직렬화 · 역직렬화</li><li>메모리에 없으면 디스크</li></ul></td></tr>
-        <tr><td>크기 한계</td><td><ul><li>힙</li></ul></td><td><ul><li>디스크</li></ul></td></tr>
-        <tr><td>메모리 위험</td><td><ul><li>힙 OOM</li><li>GC 지연</li></ul></td><td><ul><li>네이티브 메모리 초과 → 컨테이너 OOMKilled</li></ul></td></tr>
-        <tr><td>체크포인트</td><td><ul><li>매번 전체</li></ul></td><td><ul><li>증분 가능 (새 파일만)</li></ul></td></tr>
-        <tr><td>관리 메모리</td><td><ul><li>안 씀</li></ul></td><td><ul><li>씀 (memtable · 블록 캐시)</li></ul></td></tr>
-      </table></div>
-      <h3>백엔드 선택 기준</h3>
-      <div class="table-wrap"><table>
-        <tr><th>상황</th><th>고를 것</th><th>같이 챙길 것</th></tr>
-        <tr><td><ul><li>상태가 힙에 넉넉히 들어감</li><li>지연이 중요</li></ul></td><td>HashMap</td><td><ul><li>관리 메모리를 안 쓰니 <code>taskmanager.memory.managed.fraction</code>을 낮춰 힙으로 돌림</li></ul></td></tr>
-        <tr><td><ul><li>상태가 GB 단위</li><li>긴 윈도우 · 조인 · 대기 버퍼처럼 계속 쌓임</li></ul></td><td>RocksDB</td><td><ul><li>증분 체크포인트 켜기</li><li>상태 TTL로 크기 관리</li></ul></td></tr>
-      </table></div>
-      <div class="note"><b>RocksDB로 바꿀 때 주의 — 받은 값은 사본</b>
-        <ul>
-          <li><code>value()</code>로 받은 객체를 고치고 <code>update()</code>를 안 부르면 저장되지 않는다</li>
-          <li>HashMap에서는 같은 객체라 우연히 동작하던 코드가, RocksDB로 바꾸면 깨지는 흔한 이유</li>
-        </ul></div>
+      <div class="sum"><ul>
+        <li><code>count</code>는 변수 하나처럼 보여도, 현재 키에 따라 다른 칸을 가리키는 키별 저장소의 창구다</li>
+        <li>병렬로 도는 여러 인스턴스가 이 키별 칸을 어떻게 나눠 갖는지가 남는다</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2 data-toc="서브태스크마다 따로">서브태스크마다 따로인 상태 백엔드</h2>
-      <!--fig:per-subtask-->
-      <div class="table-wrap"><table>
-        <tr><th>항목</th><th>내용</th></tr>
-        <tr><td>있는 곳</td><td><ul><li>TM 프로세스 안</li><li><b>상태가 있는 서브태스크마다 하나씩</b> 따로 뜸</li></ul></td></tr>
-        <tr><td>담는 것</td><td><ul><li>자기 서브태스크가 맡은 <b>키 그룹의 상태만</b></li><li>다른 서브태스크와 공유하지 않음</li></ul></td></tr>
-        <tr><td>공유가 필요 없는 이유</td><td><ul><li>keyBy로 같은 키는 항상 같은 서브태스크로 옴</li><li>락이 필요 없고, 병렬도를 늘리면 그대로 확장됨</li><li>체크포인트도 서브태스크마다 자기 상태만 올리면 됨</li></ul></td></tr>
-        <tr><td>같이 쓰는 것</td><td><ul><li>JVM 힙 · 관리 메모리 · 로컬 디스크 같은 <b>자원만</b></li></ul></td></tr>
-        <tr><td>모두가 같은 데이터를 봐야 하면</td><td><ul><li>broadcast 상태</li><li>이것도 공유가 아니라 서브태스크마다 같은 사본을 둠</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>RocksDB 쓰기: LSM 트리</h2>
-      <!--fig:lsm-write-->
-      <ol>
-        <li><code>update()</code>는 메모리의 <b>memtable</b>에만 넣고 끝난다.
-          <ul>
-            <li>디스크를 건드리지 않아 빠르다</li>
-          </ul></li>
-        <li>memtable이 정해진 크기에 차면 <b>읽기 전용</b>으로 돌리고, 새 memtable로 쓰기를 계속 받는다.</li>
-        <li>읽기 전용 memtable을 정렬된 그대로 디스크에 <b>SST 파일</b>로 내려쓴다(flush).
-          <ul>
-            <li>이 파일들이 L0다</li>
-            <li>SST는 한 번 쓰면 고치지 않는다</li>
-          </ul></li>
-        <li>파일이 쌓이면 백그라운드 <b>컴팩션</b>이 파일을 합치며 아래 레벨(L1, L2 …)로 내린다.
-          <ul>
-            <li>같은 키의 옛 값과 지운 값은 이때 버려진다</li>
-          </ul></li>
-      </ol>
-      <h3>불변 파일과 레벨</h3>
-      <div class="table-wrap"><table>
-        <tr><th>항목</th><th>내용</th></tr>
-        <tr><td>같은 키를 다시 쓰면</td><td><ul><li>옛 값은 그대로 두고, 새 파일에 새 값을 쓴다</li><li><b>위쪽(최근) 파일의 값이 진짜</b></li></ul></td></tr>
-        <tr><td>레벨별 키 범위</td><td><ul><li>L0 — 파일끼리 키 범위가 겹친다</li><li>L1부터 — 같은 레벨 안에서는 겹치지 않는다 (그림의 a ~ h, i ~ p …)</li></ul></td></tr>
-        <tr><td>장애 대비 로그 (WAL)</td><td><ul><li>Flink는 RocksDB의 WAL을 끈다</li><li>내구성은 체크포인트가 맡는다</li></ul></td></tr>
-      </table></div>
-      <h3>Flink가 RocksDB를 쓰는 모양</h3>
-      <div class="table-wrap"><table>
-        <tr><th>RocksDB</th><th>Flink에서</th></tr>
-        <tr><td>인스턴스</td><td><ul><li>서브태스크마다 하나</li><li>TM 로컬 디스크에 전용 폴더 하나</li></ul></td></tr>
-        <tr><td>칼럼 패밀리 (테이블 같은 것)</td><td><ul><li>상태 이름마다 하나</li></ul></td></tr>
-        <tr><td>키</td><td><ul><li><code>[키 그룹][키][namespace]</code> 바이트</li><li>키 그룹이 앞이라 같은 키 그룹 데이터가 정렬된 채 붙어 있음</li><li>병렬도를 바꿀 때 키 그룹 범위째 떼어 옮기기 쉬움</li></ul></td></tr>
-        <tr><td>값</td><td><ul><li>상태 값을 직렬화한 바이트</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>읽기 경로와 캐싱</h2>
-      <!--fig:read-path-->
-      <ol>
-        <li>memtable → 읽기 전용 memtable 순으로 본다.</li>
-        <li><b>L0는 전부</b> 최신 파일부터 본다.
-          <ul>
-            <li>키 범위가 겹쳐서 어느 파일에 있을지 모르기 때문이다</li>
-          </ul></li>
-        <li><b>L1부터는 레벨당 한 파일</b>만 본다.
-          <ul>
-            <li>파일별 키 범위 목록으로 키가 들어갈 파일을 바로 고른다</li>
-            <li>찾으면 거기서 멈춘다</li>
-          </ul></li>
-        <li>파일 하나는 <b>블룸 필터 → 인덱스 블록 → 데이터 블록</b> 순으로 좁힌다.
-          <ul>
-            <li>블룸 필터가 "확실히 없음"이면 파일을 열지 않는다</li>
-            <li>인덱스로 데이터 블록 하나를 고른다</li>
-            <li>데이터 블록은 <b>블록 캐시</b>(메모리)에 있으면 디스크까지 가지 않는다</li>
-          </ul></li>
-      </ol>
-      <h3>tombstone과 읽기 증폭</h3>
-      <div class="table-wrap"><table>
-        <tr><th>항목</th><th>내용</th></tr>
-        <tr><td>처음 찾은 값이 정답</td><td><ul><li>위가 최신</li><li>아래 레벨에 같은 키의 옛 값이 있어도 보지 않음</li></ul></td></tr>
-        <tr><td>삭제 (tombstone)</td><td><ul><li>지우면 "지워짐" 표시를 새로 씀</li><li>위에서 이 표시를 먼저 만나면 "없음"</li></ul></td></tr>
-        <tr><td>읽기 증폭</td><td><ul><li>키 하나를 읽으려고 여러 곳을 보는 것</li><li>찾는 키가 없을 때 가장 비쌈 (끝까지 내려가야 함)</li><li>블룸 필터와 컴팩션이 줄여 줌</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>컴팩션은 언제</h2>
-      <div class="table-wrap"><table>
-        <tr><th>계기</th><th>동작</th></tr>
-        <tr><td>L0 파일 수가 기준을 넘음 (RocksDB 기본 4개)</td><td>L0 파일들을 L1과 합침</td></tr>
-        <tr><td>어떤 레벨 크기가 목표를 넘음 (L1 기본 256MB, 아래로 10배씩)</td><td>넘친 레벨 일부를 다음 레벨과 합침</td></tr>
-      </table></div>
-      <h3>write stall과 TTL 정리</h3>
-      <div class="table-wrap"><table>
-        <tr><th>항목</th><th>내용</th></tr>
-        <tr><td>실행</td><td><ul><li>백그라운드 스레드</li><li>TM의 CPU · 디스크를 씀</li></ul></td></tr>
-        <tr><td>못 따라가면 (write stall)</td><td><ul><li>L0가 계속 쌓이면 RocksDB가 <b>쓰기를 늦추거나 멈춤</b></li><li>그 연산자가 느려져 백프레셔로 번짐</li></ul></td></tr>
-        <tr><td>상태 TTL 정리</td><td><ul><li>만료된 값도 컴팩션 때 실제로 지워짐 (컴팩션 필터)</li><li>TTL을 걸어도 디스크 공간은 컴팩션이 돌아야 줄어듦</li></ul></td></tr>
-        <tr><td>위 기준값</td><td><ul><li>RocksDB 기본값</li><li>Flink 사전 설정 옵션에 따라 다를 수 있어 실제 잡 설정으로 확인</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>메모리</h2>
-      <div class="table-wrap"><table>
-        <tr><th>항목</th><th>내용</th></tr>
-        <tr><td>어디에 잡히나</td><td><ul><li>memtable · 블록 캐시는 JVM 힙 밖의 <b>네이티브 메모리</b></li></ul></td></tr>
-        <tr><td>크기를 정하는 것</td><td><ul><li><b>관리 메모리</b>에서 몫을 정해 줌</li><li><code>state.backend.rocksdb.memory.managed</code> (기본 켜짐)</li><li>같은 슬롯의 RocksDB들이 이 몫을 나눠 씀</li></ul></td></tr>
-        <tr><td>계산 밖 네이티브 메모리</td><td><ul><li>예: 싱크의 파일 쓰기 버퍼, 외부 라이브러리의 lookup 캐시</li><li><code>taskmanager.memory.jvm-overhead.fraction</code> (기본 0.1, 최소 192MB · 최대 1GB)로 여유를 둠</li></ul></td></tr>
-        <tr><td>한도를 넘으면</td><td><ul><li>JVM OOM이 아니라 쿠버네티스가 파드를 죽임 (<b>OOMKilled</b>)</li><li>힙 덤프로는 원인이 안 보임</li></ul></td></tr>
-      </table></div>
-    </section>
-
-    <section class="chapter">
-      <h2>체크포인트와의 연결</h2>
-      <h3>백엔드와 S3의 관계</h3>
-      <div class="table-wrap"><table>
-        <tr><th></th><th>HashMap</th><th>RocksDB</th></tr>
-        <tr><td>설정</td><td><ul><li><code>state.backend.type: hashmap</code> (기본)</li></ul></td><td><ul><li><code>state.backend.type: rocksdb</code></li><li><code>execution.checkpointing.incremental: true</code> (기본 꺼짐)</li></ul></td></tr>
-        <tr><td>올릴 곳 (공통)</td><td colspan="2"><ul><li><code>execution.checkpointing.dir: s3://…</code> (옛 이름 <code>state.checkpoints.dir</code>)</li><li>안 주면 JM 메모리에 둠 — JM이 죽으면 사라짐</li></ul></td></tr>
-        <tr><td>③ 사본 올리기</td><td><ul><li>힙의 상태를 직렬화해 매번 <b>전체</b> 올림</li></ul></td><td><ul><li>memtable을 SST로 내려쓴 뒤 <b>새로 생긴 SST만</b> 올림</li></ul></td></tr>
-        <tr><td>④ 복원</td><td><ul><li>S3의 사본을 힙으로 읽어 들임</li></ul></td><td><ul><li>필요한 SST를 로컬 폴더로 내려받음</li><li>그 파일들로 RocksDB를 다시 엶</li></ul></td></tr>
-      </table></div>
-
-      <h3>RocksDB 증분 체크포인트</h3>
-      <!--fig:incremental-->
-      <ol>
-        <li><b>체크포인트 N</b>
-          <ul>
-            <li>memtable을 먼저 SST로 내려씀</li>
-            <li>살아 있는 SST 1 · 2 · 3을 S3에 올림</li>
-          </ul></li>
-        <li><b>컴팩션</b>
-          <ul>
-            <li>그 사이 SST 1 · 2를 합쳐 새 파일 4 · 5를 만듦</li>
-          </ul></li>
-        <li><b>체크포인트 N+1</b>
-          <ul>
-            <li>새로 생긴 <b>4 · 5만</b> 올림</li>
-            <li>3은 이미 S3에 있으니 참조만 함</li>
-            <li>가능한 이유: SST는 한 번 쓰면 바뀌지 않음</li>
-          </ul></li>
-        <li><b>정리</b>
-          <ul>
-            <li>체크포인트 N이 만료되면 아무도 참조하지 않는 1 · 2를 지움</li>
-          </ul></li>
-      </ol>
+      <!--fig:v2-state-per-subtask-->
+      <h3>키 그룹 (병렬도 2 예)</h3>
       <ul>
-        <li><b>주의</b>
+        <li><b>서브태스크와 키 그룹</b>
           <ul>
-            <li>컴팩션 직후에는 새 파일이 많아 다음 체크포인트 크기가 튈 수 있음</li>
+            <li>서브태스크: 연산자의 병렬 인스턴스 하나 (<a href="../flink/job-lifecycle.html#c5">실행 계획</a>)</li>
+            <li>키 그룹: 키를 해시해 나눈 묶음 (개수 = max parallelism)</li>
+          </ul></li>
+        <li><b>키가 가는 곳</b>
+          <ul>
+            <li><code>키 그룹 = murmurHash(key.hashCode()) % max parallelism</code></li>
+            <li>서브태스크마다 연속된 키 그룹 범위를 맡는다 (그림: 0 ~ 63, 64 ~ 127)</li>
+            <li>keyBy로 같은 키는 항상 같은 키 그룹, 같은 서브태스크로 간다</li>
+            <li>keyed 상태: keyBy 뒤 연산자가 키마다 따로 두는 상태 (이 문서의 상태)</li>
+          </ul></li>
+        <li><b>max parallelism 기본값 (Flink 2.2 <code>KeyGroupRangeAssignment</code>)</b>
+          <ul>
+            <li>병렬도 × 1.5를 2의 거듭제곱으로 올린 값</li>
+            <li>최소 128, 최대 32768이라 병렬도 2면 128</li>
           </ul></li>
       </ul>
-      <p class="figcap">체크포인트 자체의 흐름(배리어, 목차, 복구)은 <a href="checkpoint.html">체크포인트와 장애 복구</a>.</p>
+      <h3>나눠 갖는 방식</h3>
+      <ul>
+        <li><b>하나씩 뜨는 단위</b>
+          <ul>
+            <li>keyed 상태를 쓰는 연산자의 서브태스크마다 백엔드가 하나씩 뜬다</li>
+            <li>TM(TaskManager): 서브태스크를 실행하는 워커 프로세스 (<a href="../flink/job-lifecycle.html#c6">TM ⊃ 슬롯</a>)</li>
+            <li>자기 키 그룹 범위의 상태만 담는다</li>
+          </ul></li>
+        <li><b>공유가 필요 없는 이유</b>
+          <ul>
+            <li>같은 키는 한 서브태스크로만 와서 다른 서브태스크가 그 칸을 볼 일이 없다</li>
+            <li>그래서 서브태스크 사이에 락이 필요 없다</li>
+            <li>병렬도를 늘리면 키 그룹 범위를 다시 나눠 확장된다</li>
+            <li>병렬도는 max parallelism까지만 늘릴 수 있다 (키 그룹보다 잘게 못 나눠서)</li>
+          </ul></li>
+        <li><b>같이 쓰는 것</b>
+          <ul>
+            <li>같은 TM의 JVM 힙 · 로컬 디스크 같은 자원만</li>
+            <li>슬롯: TM 자원을 나눈 칸, 서브태스크가 놓이는 자리 (<a href="../flink/job-lifecycle.html#c6">TM ⊃ 슬롯</a>)</li>
+            <li><a href="../flink/resource.html#c5">Managed Memory</a>는 슬롯마다 몫이 나뉘어, 같은 슬롯 안에서만 나눠 쓴다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>상태 백엔드는 keyed 연산자의 서브태스크마다 따로 있고, 자기 키 그룹 범위의 칸만 담는다</li>
+        <li>그 칸이 TM 안 어디에, 어떤 모양으로 놓이는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>모두가 같은 데이터를 보는 broadcast 상태도 공유가 아니라, 서브태스크마다 같은 사본을 둔다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="HashMap과 RocksDB">상태를 두는 곳: HashMap과 RocksDB</h2>
+      <h3>저장 방식 비교</h3>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>HashMap</th><th>RocksDB</th></tr>
+        <tr><td>상태 위치</td><td><ul><li>JVM Heap에 자바 객체 그대로</li></ul></td><td><ul><li>로컬 디스크에 직렬화된 바이트</li></ul></td></tr>
+        <tr><td>읽기 · 쓰기</td><td><ul><li>해시맵 조회 한 번</li><li>캐시 없음 (힙이 곧 저장소)</li></ul></td><td><ul><li>매번 직렬화 · 역직렬화</li><li>메모리 캐시에 없으면 디스크까지 감 (<a href="rocksdb-internals.html#c3">읽기 경로</a>)</li></ul></td></tr>
+        <tr><td>크기 한계</td><td><ul><li>힙 크기</li></ul></td><td><ul><li>디스크 크기</li></ul></td></tr>
+        <tr><td>메모리 위험</td><td><ul><li>힙 OOM · GC 지연</li></ul></td><td><ul><li>힙 밖 메모리가 넘쳐 파드가 죽음 (<a href="rocksdb-internals.html#c4">RocksDB 메모리</a>)</li></ul></td></tr>
+      </table></div>
+      <h3>RocksDB에서 받은 값은 사본</h3>
+      <ul>
+        <li><b>RocksDB</b>
+          <ul>
+            <li><code>value()</code>마다 바이트를 역직렬화해 새 객체를 돌려준다</li>
+            <li>받은 객체를 고치고 <code>update()</code>를 안 부르면 저장되지 않는다</li>
+            <li><a href="#c1">상태와 현재 키</a>의 "칸을 가리키는 창구"가 칸을 직접 고치게 해 주지는 않는다</li>
+          </ul></li>
+        <li><b>HashMap</b>
+          <ul>
+            <li>힙에 있는 같은 객체를 돌려줘, 고치기만 해도 상태가 바뀐다</li>
+            <li>그래서 HashMap에서 우연히 동작하던 코드가 RocksDB로 바꾸면 깨진다</li>
+          </ul></li>
+      </ul>
+      <h3>백엔드 고르는 기준</h3>
+      <ul>
+        <li><b>HashMap</b>
+          <ul>
+            <li>상태가 힙에 넉넉히 들어가고 지연이 중요할 때</li>
+            <li>HashMap은 Managed Memory를 쓰지 않는다</li>
+            <li><code>taskmanager.memory.managed.fraction</code>을 낮춰 힙으로 돌린다</li>
+          </ul></li>
+        <li><b>RocksDB</b>
+          <ul>
+            <li>상태가 GB 단위로 계속 쌓일 때 (긴 윈도우 · 조인 · 대기 버퍼)</li>
+            <li>증분 <a href="../flink/checkpoint.html">체크포인트</a>(지난번 뒤 새로 생긴 파일만 올리는 방식)를 켠다 (<a href="rocksdb-internals.html#c6">증분</a>)</li>
+            <li>상태 TTL(갱신 없는 상태를 지우는 설정)로 크기를 관리한다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>HashMap은 힙에 객체로 둬 빠르고, RocksDB는 디스크에 바이트로 둬 크게 담는다</li>
+        <li>둘 다 TM 안에 있어, TM이 죽어도 상태를 잃지 않으려면 어떻게 하나가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="체크포인트로 옮기기">체크포인트로 TM 밖에 옮기기</h2>
+      <h3>올리기와 복원</h3>
+      <!--fig:v2-state-checkpoint-->
+      <ol>
+        <li><b>올리기</b>
+          <ul>
+            <li><a href="../flink/checkpoint.html">체크포인트</a> 때 서브태스크마다 자기 상태의 사본을 저장소에 올린다</li>
+            <li>HashMap은 힙의 상태를 직렬화해 매번 전체를 올린다</li>
+            <li>RocksDB는 메모리의 쓰기 버퍼를 SST(디스크의 정렬된 파일)로 flush한 뒤 SST를 올린다</li>
+            <li>RocksDB는 증분을 켜면 새로 생긴 SST만 올린다 (<a href="rocksdb-internals.html#c6">증분 체크포인트</a>)</li>
+          </ul></li>
+        <li><b>복원</b>
+          <ul>
+            <li>HashMap은 저장소의 사본을 힙으로 읽어 들인다</li>
+            <li>RocksDB는 필요한 SST를 로컬로 내려받아 RocksDB를 다시 연다</li>
+          </ul></li>
+      </ol>
+      <h3>체크포인트 저장소 (Flink 2.2)</h3>
+      <ul>
+        <li><b>올릴 곳</b>
+          <ul>
+            <li><code>execution.checkpointing.dir</code>에 준 경로 (예: <code>s3://…</code>)</li>
+            <li>모든 TM과 JM(JobManager, 체크포인트를 지휘하는 프로세스)이 닿는 파일 시스템이어야 한다</li>
+            <li>옛 이름 <code>state.checkpoints.dir</code>도 deprecated key로 읽힌다</li>
+          </ul></li>
+        <li><b>체크포인트 자체의 흐름</b>
+          <ul>
+            <li>배리어 · 정렬 · 장애 복구는 <a href="../flink/checkpoint.html">체크포인트와 장애 복구</a></li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>두 백엔드 모두 체크포인트 때 서브태스크마다 자기 상태를 TM 밖 저장소에 올리고, 장애 뒤 그 사본으로 되살린다</li>
+        <li>HashMap은 매번 전체를, RocksDB는 SST 파일을 올린다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li><code>execution.checkpointing.storage</code> · <code>dir</code>을 둘 다 안 주면 체크포인트가 JM 메모리에만 남는다</li>
+        <li>JM 메모리에 둔 체크포인트는 JM이 죽으면 함께 사라진다</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2>설정 한눈에</h2>
       <div class="table-wrap"><table>
-        <tr><th>설정</th><th>값</th><th>설명</th></tr>
-        <tr><td><code>state.backend.type</code></td><td>rocksdb (예시)</td><td><ul><li>상태를 둘 곳</li><li>기본값은 hashmap</li></ul></td></tr>
-        <tr><td><code>execution.checkpointing.incremental</code></td><td>true (예시)</td><td><ul><li>RocksDB 증분 체크포인트</li><li>기본값은 false</li></ul></td></tr>
-        <tr><td><code>taskmanager.memory.managed.fraction</code></td><td>기본값 0.4</td><td><ul><li>Flink 메모리 중 관리 메모리 비율</li><li>HashMap이면 낮춰서 힙으로</li></ul></td></tr>
-        <tr><td><code>state.backend.rocksdb.memory.managed</code></td><td>기본값 true</td><td>RocksDB 메모리를 관리 메모리 안에서 제한</td></tr>
-        <tr><td><code>taskmanager.memory.jvm-overhead.*</code></td><td>기본값</td><td>관리 밖 네이티브 메모리 여유</td></tr>
-        <tr><td>상태 TTL</td><td>기본값 없음 (영구)</td><td><ul><li>DataStream: <code>StateTtlConfig</code></li><li>SQL: <code>table.exec.state.ttl</code></li></ul></td></tr>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>state.backend.type</code></td><td><ul><li>기본값: <code>hashmap</code></li><li>상태를 둘 곳 (<code>hashmap</code> · <code>rocksdb</code>)</li></ul></td></tr>
+        <tr><td><code>execution.checkpointing.dir</code></td><td><ul><li>기본값: 없음</li><li>체크포인트를 올릴 경로</li><li>없으면 JM 메모리에 둠 (storage도 안 줬을 때)</li></ul></td></tr>
+        <tr><td><code>execution.checkpointing.incremental</code></td><td><ul><li>기본값: <code>false</code></li><li>RocksDB 증분 체크포인트</li></ul></td></tr>
+        <tr><td><code>taskmanager.memory.managed.fraction</code></td><td><ul><li>기본값: 0.4</li><li>Total Flink Memory 중 Managed Memory 비율</li><li>HashMap이면 낮춰서 힙으로</li></ul></td></tr>
+        <tr><td><code>execution.checkpointing.num-retained</code></td><td><ul><li>기본값: 1</li><li>남겨 두는 완료된 체크포인트 수</li></ul></td></tr>
+        <tr><td><code>table.exec.state.ttl</code></td><td><ul><li>기본값: 0 ms (지우지 않음)</li><li>SQL 상태 TTL</li></ul></td></tr>
+        <tr><td><code>StateTtlConfig</code></td><td><ul><li>기본값: 없음 (지우지 않음)</li><li>DataStream 상태마다 TTL 지정</li></ul></td></tr>
       </table></div>
     </section>
 
     <section class="chapter">
       <h2>한 장 요약</h2>
       <ol>
-        <li>상태는 연산자가 레코드 사이에 들고 있는 값이고, 코드는 현재 키에 맞춰진 창구로 읽고 쓴다.</li>
-        <li>상태 백엔드는 상태가 있는 서브태스크마다 따로 있고, 자기 키 그룹만 갖는다.</li>
-        <li>HashMap은 힙에 객체로 둬서 빠르고, RocksDB는 디스크에 바이트로 둬서 크게 담는다.</li>
-        <li>RocksDB는 LSM이라 쓰기는 memtable에 넣고 끝나며, 파일은 불변이고 컴팩션으로 정리된다.</li>
-        <li>읽기는 위 레벨부터 찾고, 블룸 필터와 블록 캐시가 디스크 접근을 줄인다.</li>
-        <li>파일이 불변이라 체크포인트 때 새 파일만 올리는 증분 체크포인트가 가능하다.</li>
+        <li><b>상태와 현재 키</b>
+          <ul>
+            <li>코드는 Flink가 정한 현재 키의 칸만 <code>value()</code> · <code>update()</code>로 읽고 쓴다</li>
+          </ul></li>
+        <li><b>서브태스크마다 따로</b>
+          <ul>
+            <li>백엔드는 keyed 연산자의 서브태스크마다 하나, 자기 키 그룹 범위만 담는다</li>
+            <li>락 없이 max parallelism까지 확장된다</li>
+          </ul></li>
+        <li><b>HashMap과 RocksDB</b>
+          <ul>
+            <li>HashMap은 힙에 객체로, RocksDB는 디스크에 바이트로 둔다</li>
+            <li>RocksDB에서 받은 값은 사본이라 고친 뒤 <code>update()</code>를 불러야 한다</li>
+          </ul></li>
+        <li><b>체크포인트로 옮기기</b>
+          <ul>
+            <li>체크포인트 때 상태를 TM 밖 저장소에 올리고, 장애 뒤 거기서 되살린다</li>
+          </ul></li>
       </ol>
+      <div class="next"><ul><li>RocksDB가 상태를 디스크에 쓰고 읽고 정리하는 방법은 <a href="rocksdb-internals.html">RocksDB 안쪽</a></li></ul></div>
     </section>

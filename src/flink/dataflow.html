@@ -1,135 +1,272 @@
 <!--
 title: Flink 데이터 흐름
-description: 버퍼, 이벤트 시간과 워터마크, 백프레셔
-lead: 배치된 서브태스크 사이로 레코드가 어떻게 흐르고, 늦게 오는 데이터와 느린 단계를 Flink가 어떻게 다루는지 따라간다.
+description: 버퍼, 이벤트 시간과 워터마크, 늦은 레코드, 백프레셔
+lead: 레코드가 소스에서 싱크까지 가는 동안 어디서 기다리고, 무엇이 그 기다림을 끝내는지 따라간다.
 -->
 
     <section class="chapter">
       <h2>데이터가 흐르는 길</h2>
-      <!--fig:flow-->
+      <!--fig:v2-dataflow-flow-->
       <ol>
         <li><b>읽기</b>
           <ul>
-            <li>소스 서브태스크가 외부 소스에서 레코드를 읽어 다음 서브태스크로 넘김</li>
+            <li>소스 서브태스크가 외부 소스(예: Kafka)에서 레코드를 읽음</li>
+            <li>서브태스크: 연산자 하나를 병렬도만큼 나눈 실행 단위 (<a href="../flink/job-lifecycle.html#c5">실행 계획</a>)</li>
           </ul></li>
-        <li><b>전달 (버퍼)</b>
+        <li><b>버퍼에 모으기</b>
           <ul>
-            <li>서브태스크 사이에는 <b>버퍼</b>가 있고, 레코드는 버퍼에 모였다가 묶음으로 넘어감</li>
-            <li>같은 TM 안이면 메모리로, 다른 TM이면 네트워크로</li>
-            <li>체이닝으로 묶인 연산자끼리는 버퍼 없이 함수 호출로 (<a href="job-lifecycle.html#c4">잡이 뜨는 과정</a>)</li>
+            <li>다음 서브태스크로 갈 레코드는 버퍼에 모였다가 묶음으로 넘어감</li>
+            <li>같은 TaskManager 안이면 메모리로, 다른 TaskManager면 네트워크로 넘어감 (<a href="../flink/job-lifecycle.html#c6">TM ⊃ 슬롯 ⊃ 서브태스크</a>)</li>
+            <li>그림은 보내는 쪽 · 받는 쪽 버퍼를 한 칸으로 줄여 그림</li>
+            <li>체이닝으로 묶인 연산자끼리는 버퍼 없이 함수 호출로 넘김 (<a href="../flink/job-lifecycle.html#c3">코드가 잡 그래프가 되기까지</a>)</li>
           </ul></li>
-        <li><b>버퍼를 내보내는 때</b>
+        <li><b>버퍼 내보내기</b>
           <ul>
-            <li>가득 찼을 때</li>
-            <li>일정 시간(<code>execution.buffer-timeout</code>)이 지났을 때</li>
-            <li>지연과 처리량 사이의 조절점</li>
+            <li>버퍼가 가득 차거나 <code>execution.buffer-timeout.interval</code>(기본 100ms)이 지나면 내보냄</li>
+            <li>이 값이 0이면 레코드마다 내보내 지연이 가장 짧음</li>
+            <li><code>execution.buffer-timeout.enabled: false</code>면 가득 찰 때만 내보내 처리량이 가장 큼</li>
+            <li>1.16.3 · 1.17.2 · 1.18.0 전 버전의 키 이름은 <code>execution.buffer-timeout</code></li>
           </ul></li>
         <li><b>쓰기</b>
           <ul>
             <li>싱크 서브태스크가 결과를 외부 싱크에 씀</li>
           </ul></li>
       </ol>
+      <div class="sum"><ul>
+        <li>버퍼는 가득 차거나 <code>buffer-timeout.interval</code>(기본 100ms)이 지나면 다음 서브태스크로 넘어간다</li>
+        <li>1분 단위처럼 시간 구간으로 모으는 결과는 어느 시각 기준으로 언제까지 기다려야 하나가 남는다</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
-      <h2 data-toc="이벤트 시간과 워터마크">늦게 오는 데이터: 이벤트 시간과 워터마크</h2>
-      <!--fig:watermark-->
+      <h2 data-toc="워터마크">워터마크: 윈도우를 닫는 시각</h2>
+      <h3>이벤트 시간과 윈도우</h3>
       <div class="table-wrap"><table>
-        <tr><th>시간</th><th>뜻</th><th>쓰는 때</th></tr>
-        <tr><td>이벤트 시간</td><td>레코드 안에 든 실제 발생 시각</td><td>늦게·뒤섞여 와도 정확한 집계가 필요할 때</td></tr>
-        <tr><td>처리 시간</td><td>Flink가 그 레코드를 처리하는 시각</td><td>정확도보다 지연이 중요할 때</td></tr>
+        <tr><th>용어</th><th>뜻</th></tr>
+        <tr><td>이벤트 시간</td><td><ul><li>레코드 안에 든 발생 시각</li><li>늦게 · 뒤섞여 와도 정확한 집계가 필요할 때 씀</li><li>지연이 더 중요하면 처리 시간(처리하는 머신의 시각)을 씀</li></ul></td></tr>
+        <tr><td>윈도우</td><td><ul><li>발생 시각을 일정 간격으로 잘라 레코드를 모으는 구간</li><li>예: 윈도우 10:00 = 10:00:00 이상 10:01:00 미만</li></ul></td></tr>
+        <tr><td>허용 지연</td><td><ul><li>out-of-orderness</li><li>지금까지 본 가장 늦은 발생 시각보다 이만큼 이른 레코드까지 기다려 주는 폭 (예: 5초)</li></ul></td></tr>
       </table></div>
+      <h3>워터마크</h3>
       <ul>
-        <li><b>문제</b>
+        <li><b>윈도우를 닫는 때</b>
           <ul>
-            <li>이벤트 시간으로 1분 윈도우를 만들면, 10:00 윈도우에 들어올 레코드가 더 올지 Flink는 알 수 없다</li>
-            <li>그래도 언젠가는 윈도우를 닫고 결과를 내야 한다</li>
+            <li>10:00 몫 레코드가 더 올지 알 수 없어 닫을 때를 따로 정해야 함</li>
           </ul></li>
         <li><b>워터마크</b>
           <ul>
-            <li>"이 시각 이전 레코드는 이제 다 왔다고 보자"는 이벤트 시간의 시계</li>
-            <li>보통 지금까지 본 가장 늦은 이벤트 시각 − 허용 지연 (예: 5초)</li>
-            <li>워터마크가 윈도우의 끝을 넘으면 그 윈도우를 닫고 결과를 낸다</li>
-          </ul></li>
-        <li><b>그림 읽기</b>
-          <ul>
-            <li>아래 표 (허용 지연 5초, 워터마크 = 지금까지 본 가장 늦은 발생 시각 − 5초)</li>
+            <li>워터마크: "이 시각까지의 레코드는 다 왔다"고 보는 이벤트 시간의 현재 위치</li>
+            <li>식: 지금까지 본 가장 늦은 발생 시각 − 허용 지연 − 1ms</li>
+            <li>DataStream <code>WatermarkStrategy.forBoundedOutOfOrderness</code>가 이 식으로 만듦</li>
+            <li>기본 <code>EventTimeTrigger</code>는 워터마크가 윈도우 마지막 시각(10:00:59.999) 이상이면 결과를 냄</li>
           </ul></li>
       </ul>
+      <h3>허용 지연 5초로 따라가기</h3>
+      <!--fig:v2-dataflow-watermark-->
       <div class="table-wrap"><table>
-        <tr><th>도착 순서</th><th>발생 시각</th><th>도착 시각</th><th>도착 뒤 워터마크</th><th>결과</th></tr>
-        <tr><td>1</td><td>10:00:52</td><td>10:00:53</td><td>10:00:47</td><td>윈도우 10:00에 반영</td></tr>
-        <tr><td>2</td><td>10:01:03</td><td>10:01:04</td><td>10:00:58</td><td>윈도우 10:01에 반영</td></tr>
-        <tr><td>3</td><td>10:00:59</td><td>10:01:05</td><td>10:00:58</td><td><ul><li>6초 늦게 왔고 2번보다 뒤에 도착</li><li>아직 워터마크 전이라 윈도우 10:00에 반영</li></ul></td></tr>
-        <tr><td>4</td><td>10:01:06</td><td>10:01:07</td><td><b>10:01:01</b></td><td><ul><li>윈도우 10:01에 반영</li><li>워터마크가 10:01을 넘어 <b>윈도우 10:00 마감</b>, 결과 내보냄</li></ul></td></tr>
-        <tr><td>5</td><td>10:00:57</td><td>10:01:09</td><td>10:01:01</td><td><ul><li>12초 늦게 도착</li><li>이미 마감된 윈도우 10:00 몫 → 기본은 버림</li></ul></td></tr>
+        <tr><th>순서</th><th>발생 → 도착</th><th>도착 뒤 워터마크</th><th>결과</th></tr>
+        <tr><td>1</td><td>10:00:52 → 10:00:53</td><td>10:00:46.999</td><td><ul><li>윈도우 10:00에 들어감</li></ul></td></tr>
+        <tr><td>2</td><td>10:01:03 → 10:01:04</td><td>10:00:57.999</td><td><ul><li>윈도우 10:01에 들어감</li></ul></td></tr>
+        <tr><td>3</td><td>10:00:59 → 10:01:05</td><td>10:00:57.999</td><td><ul><li>2번보다 뒤에 도착 (6초 늦음)</li><li>윈도우 10:00이 아직 마감 전이라 들어감</li></ul></td></tr>
+        <tr><td>4</td><td>10:01:06 → 10:01:07</td><td><b>10:01:00.999</b></td><td><ul><li>윈도우 10:01에 들어감</li><li>10:00:59.999를 넘어 <b>윈도우 10:00 마감</b></li></ul></td></tr>
       </table></div>
+      <div class="sum"><ul>
+        <li>이벤트 시간 윈도우는 기본 <code>EventTimeTrigger</code>에서 워터마크가 윈도우 마지막 시각에 닿을 때 결과를 내보낸다</li>
+        <li>윈도우가 마감된 뒤에 오는 레코드는 어떻게 되나가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>늦은 레코드</h2>
+      <h3>마감 뒤에 온 레코드</h3>
+      <!--fig:v2-dataflow-late-->
       <ul>
-        <li><b>늦은 데이터를 살리는 방법</b>
+        <li><b>5번 레코드</b>
           <ul>
-            <li><code>allowedLateness</code> — 정해진 시간 동안은 윈도우 결과를 다시 고친다</li>
-            <li>사이드 출력 — 늦은 레코드를 따로 모아 별도 처리</li>
-            <li>윈도우를 Flink에서 닫지 않고 집계 테이블에 더해 넣기 — 늦은 레코드도 원래 윈도우에 더해지지만, "확정" 시점이 없다</li>
+            <li>발생 10:00:57, 도착 10:01:09 (12초 늦음)</li>
+            <li>도착 때 워터마크가 10:01:00.999라 윈도우 10:00은 이미 마감됨 (<a href="#c2">워터마크</a>)</li>
+            <li>늦은 레코드: 자기 윈도우가 마감된 뒤 도착한 레코드</li>
+          </ul></li>
+        <li><b>기본 처리</b>
+          <ul>
+            <li>늦은 레코드는 버림 (<code>allowedLateness</code> 기본 0)</li>
+            <li>허용 지연을 늘리면 늦은 레코드가 줄지만 결과가 그만큼 늦게 나옴</li>
           </ul></li>
       </ul>
-      <div class="note"><ul><li>데이터가 안 들어오는 파티션이 있으면 그 소스의 워터마크가 멈춰 윈도우가 안 닫힌다</li><li><code>withIdleness</code>로 쉬는 파티션을 계산에서 뺀다</li></ul></div>
+      <h3>늦은 레코드 살리기</h3>
+      <ul>
+        <li><b><code>allowedLateness(시간)</code></b>
+          <ul>
+            <li>마감 뒤에도 그 시간 동안 윈도우 상태를 남겨 늦은 레코드를 더함</li>
+            <li>윈도우 상태: 윈도우가 결과를 내려고 모아 둔 레코드나 중간 집계값</li>
+            <li>기본 <code>EventTimeTrigger</code>는 늦은 레코드가 올 때마다 결과를 다시 냄</li>
+            <li>워터마크의 허용 지연(out-of-orderness)과는 다른 설정</li>
+          </ul></li>
+        <li><b><code>sideOutputLateData(태그)</code></b>
+          <ul>
+            <li>버릴 늦은 레코드를 별도 스트림(사이드 출력)으로 받음</li>
+            <li>윈도우 결과에는 반영되지 않음</li>
+          </ul></li>
+        <li><b>집계 테이블에 더하기</b>
+          <ul>
+            <li>윈도우를 Flink에서 닫지 않고 외부 집계 테이블에 더해 넣음</li>
+            <li>늦은 레코드도 원래 구간에 더해짐</li>
+            <li>대신 결과가 "확정"되는 시점이 없음</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>기본 설정에서는 윈도우가 마감된 뒤 온 레코드를 버린다</li>
+        <li>반대로 워터마크가 오르지 않아 윈도우가 마감되지 않는 경우가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="쉬는 파티션">워터마크가 멈출 때: 쉬는 파티션</h2>
+      <!--fig:v2-dataflow-idle-->
+      <ul>
+        <li><b>워터마크가 흐르는 길</b>
+          <ul>
+            <li>보통 소스 서브태스크에서 만들어 레코드와 함께 스트림을 타고 아래로 흐름</li>
+            <li>주기형 생성기(<code>forBoundedOutOfOrderness</code> 등)는 정해진 주기마다 내보냄</li>
+            <li>주기: <code>pipeline.auto-watermark-interval</code> (기본 200ms)</li>
+            <li>입력이 여럿인 연산자는 입력별 워터마크 중 가장 작은 값을 따름</li>
+          </ul></li>
+        <li><b>워터마크가 멈추는 이유</b>
+          <ul>
+            <li>Kafka 소스에 <code>WatermarkStrategy</code>를 넘기면 파티션마다 워터마크를 만듦</li>
+            <li>파티션별 워터마크도 같은 규칙으로 가장 작은 값을 따름</li>
+            <li>레코드가 안 오는 파티션은 워터마크가 그대로라 합친 워터마크도 멈춤</li>
+            <li>예: 파티션 1이 10:00:45 뒤로 끊기면 워터마크가 10:00:39.999에 멈춤</li>
+          </ul></li>
+        <li><b>쉬는 입력 빼기</b>
+          <ul>
+            <li><code>withIdleness(시간)</code>: 그 시간 동안 레코드가 없는 입력을 idle로 표시함</li>
+            <li>idle 입력은 가장 작은 값을 고를 때 빠져 워터마크가 다시 오름</li>
+            <li>SQL은 <code>table.exec.source.idle-timeout</code>으로 같은 일을 함</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>쉬는 입력은 idle로 빼지 않으면 워터마크를 멈춘다</li>
+        <li>입력은 계속 오는데 뒤 단계가 느려 레코드가 버퍼에 쌓이는 경우가 남는다</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2 data-toc="백프레셔">백프레셔: 느린 단계가 앞을 막는다</h2>
-      <!--fig:backpressure-->
+      <h3>막힘이 번지는 순서</h3>
+      <!--fig:v2-dataflow-backpressure-->
       <ol>
-        <li>연산자 B가 들어오는 양보다 느리게 처리한다.</li>
-        <li>B 앞의 버퍼가 가득 차서, 연산자 A가 보낼 곳이 없어 멈칫한다.</li>
-        <li>A 앞의 버퍼도 차고, 막힘이 소스 서브태스크까지 거꾸로 번진다.</li>
-        <li>소스가 외부 소스를 느리게 읽으니 lag가 쌓인다.
+        <li><b>연산자 B가 느림</b>
           <ul>
-            <li>lag는 결과이고, 백프레셔는 그 원인이 번지는 방식이다</li>
+            <li>B가 들어오는 양보다 느리게 처리함</li>
+          </ul></li>
+        <li><b>B 앞 버퍼가 가득 참</b>
+          <ul>
+            <li>A는 레코드를 담을 빈 출력 버퍼(보내는 쪽 버퍼)가 없어 기다림</li>
+            <li>이때는 100ms가 지나도 레코드가 넘어가지 못함 (<a href="#c1">데이터가 흐르는 길</a>)</li>
+            <li>백프레셔: 빈 출력 버퍼가 없어 서브태스크가 기다리는 상태</li>
+            <li>그림은 A의 출력 버퍼와 B의 입력 버퍼를 한 칸으로 그림</li>
+          </ul></li>
+        <li><b>소스까지 번짐</b>
+          <ul>
+            <li>A가 기다리는 동안 A 앞 버퍼도 차서 소스 서브태스크까지 거꾸로 번짐</li>
+          </ul></li>
+        <li><b>lag가 쌓임</b>
+          <ul>
+            <li>lag: 파티션 끝 오프셋과 소스가 읽은 오프셋의 차이</li>
+            <li>소스가 Kafka를 느리게 읽어 lag가 쌓임</li>
+            <li>lag가 보이는 곳(소스)과 원인(B)은 다름</li>
           </ul></li>
       </ol>
-      <div class="table-wrap"><table>
-        <tr><th>단계</th><th>할 일</th></tr>
-        <tr><td>원인 찾기</td><td><ul><li>연산자별 바쁨(busy)과 막힘(backpressured) 지표를 본다</li><li><b>바쁜데 그 앞은 막혀 있는 첫 연산자</b>가 병목</li></ul></td></tr>
-        <tr><td>해결</td><td><ul><li>병목 연산자의 병렬도 올리기 (연산자마다 병렬도가 같을 필요 없음)</li><li>외부 조회는 비동기 I/O로</li><li>묶음 쓰기</li><li>키 쏠림 분산</li><li>상태 크기 줄이기</li></ul></td></tr>
-      </table></div>
-      <div class="note"><ul><li>막힌 버퍼에는 체크포인트 배리어도 같이 갇힌다</li><li>그래서 백프레셔가 있으면 체크포인트도 느려진다 (<a href="checkpoint.html#c4">체크포인트와 장애 복구</a>)</li></ul></div>
+      <h3>병목 찾기</h3>
+      <ul>
+        <li><b>서브태스크 지표 (초당 ms, 셋의 합은 약 1000)</b>
+          <ul>
+            <li><code>backPressuredTimeMsPerSecond</code>: 빈 출력 버퍼를 기다린 시간</li>
+            <li><code>busyTimeMsPerSecond</code>: 실제로 일한 시간</li>
+            <li><code>idleTimeMsPerSecond</code>: 처리할 입력을 기다린 시간</li>
+          </ul></li>
+        <li><b>병목</b>
+          <ul>
+            <li>소스부터 따라갈 때, 앞 단계는 막혀 있고 자신은 바쁜 첫 연산자</li>
+            <li>그림에서는 B가 바쁘고 A와 소스는 막혀 있음</li>
+            <li>웹 UI 잡 그래프: 완전히 막힘은 검정, 완전히 바쁨은 빨강, 쉼은 파랑, 사이는 중간색</li>
+          </ul></li>
+      </ul>
+      <h3>병목 풀기</h3>
+      <ul>
+        <li>병목 연산자의 병렬도 올리기 (연산자마다 병렬도가 같을 필요 없음)</li>
+        <li>외부 조회는 비동기 I/O로 (응답을 기다리는 동안 다음 레코드를 처리)</li>
+        <li>묶음 쓰기</li>
+        <li>키 쏠림(일부 키에 레코드가 몰려 한 서브태스크만 바쁨) 분산</li>
+        <li>상태 크기 줄이기</li>
+      </ul>
+      <div class="sum"><ul>
+        <li>뒤 단계가 느리면 그 앞 버퍼부터 차고, 막힘이 소스까지 거꾸로 번져 lag로 보인다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>정렬 체크포인트(기본)에서는 막힌 버퍼에 체크포인트 배리어도 같이 갇힘</li>
+        <li>그래서 체크포인트가 느려짐 (<a href="../flink/checkpoint.html#c7">배리어 정렬과 체크포인트가 느려지는 이유</a>)</li>
+        <li>이때 <code>buffer-debloat</code>를 켜면 버퍼에 쌓이는 양이 처리량에 맞춰 줄어듦 (<a href="#c6">설정 한눈에</a>)</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2>설정 한눈에</h2>
+      <h3>설정 키 (Flink 2.2 기본값)</h3>
       <div class="table-wrap"><table>
-        <tr><th>설정</th><th>기본값</th><th>정하는 기준</th></tr>
-        <tr><td><code>execution.buffer-timeout.interval</code><br><span class="figcap">Flink 1.19 이전: <code>execution.buffer-timeout</code></span></td><td>100ms</td><td><ul><li>버퍼가 안 차도 이 시간이 지나면 내보냄</li><li>지연을 줄이려면 낮춤 (대신 처리량↓)</li></ul></td></tr>
-        <tr><td>허용 지연<br><span class="figcap">코드: <code>WatermarkStrategy.forBoundedOutOfOrderness(…)</code><br>SQL: <code>WATERMARK FOR ts AS ts - INTERVAL '5' SECOND</code></span></td><td>없음</td><td><ul><li>실제 지연 분포(예: p99)를 재서 정함</li><li>길게 잡을수록 정확하지만 결과가 늦고 상태를 오래 들고 있음</li></ul></td></tr>
-        <tr><td>쉬는 파티션 제외<br><span class="figcap">코드: <code>.withIdleness(…)</code><br>SQL: <code>table.exec.source.idle-timeout</code></span></td><td>꺼짐</td><td><ul><li>데이터가 끊길 수 있는 파티션이 있으면 켬</li><li>안 켜면 그 파티션 때문에 워터마크가 멈춤</li></ul></td></tr>
-        <tr><td><code>pipeline.auto-watermark-interval</code></td><td>200ms</td><td><ul><li>워터마크를 얼마나 자주 내보낼지</li></ul></td></tr>
-        <tr><td><code>taskmanager.network.memory.buffer-debloat.enabled</code></td><td>false</td><td><ul><li>처리 속도에 맞춰 버퍼 크기를 자동 조절</li><li>백프레셔가 잦고 체크포인트가 느릴 때 켬</li></ul></td></tr>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>execution.buffer-timeout.interval</code></td><td><ul><li>기본값: 100ms</li><li>버퍼가 안 차도 이 시간이 지나면 내보냄</li><li>낮추면 지연이 줄고 처리량도 줄어듦</li></ul></td></tr>
+        <tr><td><code>execution.buffer-timeout.enabled</code></td><td><ul><li>기본값: true</li><li>false면 가득 찰 때만 내보냄</li></ul></td></tr>
+        <tr><td><code>pipeline.auto-watermark-interval</code></td><td><ul><li>기본값: 200ms</li><li>워터마크를 내보내는 주기</li></ul></td></tr>
+        <tr><td><code>table.exec.source.idle-timeout</code></td><td><ul><li>기본값: 0ms (끔)</li><li>이 시간 동안 레코드가 없는 SQL 소스를 idle로 표시</li></ul></td></tr>
+      </table></div>
+      <h3><code>taskmanager.network.memory.buffer-debloat.*</code> (Flink 2.2 기본값)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>enabled</code></td><td>false</td><td><ul><li>잰 처리량에 맞춰 버퍼에 쌓이는 양을 자동 조절</li><li>백프레셔가 잦고 체크포인트가 느릴 때 켬</li></ul></td></tr>
+        <tr><td><code>target</code></td><td>1s</td><td><ul><li>버퍼에 쌓인 데이터를 다 처리하는 데 걸릴 목표 시간</li></ul></td></tr>
+      </table></div>
+      <h3>워터마크 전략 (DataStream)</h3>
+      <pre class="code" data-lang="Java"><code>WatermarkStrategy
+    .&lt;Event&gt;forBoundedOutOfOrderness(Duration.ofSeconds(5))
+    .withIdleness(Duration.ofMinutes(1));</code></pre>
+      <div class="table-wrap"><table>
+        <tr><th>항목</th><th>정하는 기준</th></tr>
+        <tr><td>허용 지연</td><td><ul><li>실제 지연 분포(예: p99)를 재서 정함</li><li>길게 잡을수록 정확하지만 결과가 늦고 상태를 오래 들고 있음</li><li>SQL: <code>ts - INTERVAL '5' SECOND</code> (−1ms 없음)</li></ul></td></tr>
+        <tr><td>쉬는 입력 빼기</td><td><ul><li>레코드가 끊길 수 있는 파티션이 있으면 켬</li><li>안 켜면 그 파티션 때문에 워터마크가 멈춤</li><li>SQL: <code>table.exec.source.idle-timeout</code></li></ul></td></tr>
       </table></div>
     </section>
 
     <section class="chapter">
       <h2>한 장 요약</h2>
       <ol>
-        <li><b>흐름</b>
+        <li><b>버퍼</b>
           <ul>
-            <li>서브태스크 사이는 버퍼로 묶어서 전달</li>
-            <li>체인으로 묶인 연산자끼리는 함수 호출로 바로 전달</li>
+            <li>레코드는 서브태스크 사이 버퍼에서 기다림</li>
+            <li>버퍼가 가득 차거나 <code>buffer-timeout.interval</code>(기본 100ms)이 지나면 넘어감</li>
+            <li>체이닝으로 묶인 연산자끼리는 함수 호출로 바로 넘김</li>
           </ul></li>
-        <li><b>시간</b>
+        <li><b>워터마크</b>
           <ul>
-            <li>정확한 집계는 발생 시각(이벤트 시간) 기준</li>
-            <li>워터마크 = 지금까지 본 가장 늦은 발생 시각 − 허용 지연 → 윈도우 마감 시점</li>
+            <li>이벤트 시간 윈도우 결과는 기본 <code>EventTimeTrigger</code>에서 워터마크가 윈도우 마지막 시각에 닿을 때까지 기다림</li>
+            <li><code>forBoundedOutOfOrderness</code> 워터마크 = 지금까지 본 가장 늦은 발생 시각 − 허용 지연 − 1ms</li>
           </ul></li>
-        <li><b>늦은 데이터</b>
+        <li><b>늦은 레코드</b>
           <ul>
-            <li>마감 뒤에 온 레코드는 기본적으로 버림</li>
-            <li>살리려면 <code>allowedLateness</code> · 사이드 출력 · 집계 테이블에 더하기</li>
+            <li>마감 뒤 온 레코드는 기본으로 버림</li>
+            <li>살리려면 <code>allowedLateness</code> · 사이드 출력 · 집계 테이블</li>
+          </ul></li>
+        <li><b>쉬는 파티션</b>
+          <ul>
+            <li>기본 설정에서는 쉬는 파티션이 워터마크를 멈춰 윈도우가 마감되지 않음</li>
+            <li><code>withIdleness</code>로 빼야 워터마크가 다시 오름</li>
           </ul></li>
         <li><b>백프레셔</b>
           <ul>
-            <li>느린 단계 → 버퍼가 가득 참 → 막힘이 소스까지 번짐 → lag</li>
-            <li>병목 = 바쁜데 그 앞은 막혀 있는 첫 연산자</li>
+            <li>뒤 단계가 느리면 버퍼가 차서 앞 단계가 기다리고, 막힘이 소스까지 번져 lag가 됨</li>
+            <li>병목 연산자를 풀어야 기다림이 끝남</li>
           </ul></li>
       </ol>
-      <div class="note">흐르는 동안 상태를 어떻게 지키는지는 다음 문서 <a href="checkpoint.html">체크포인트와 장애 복구</a>에서 이어진다.</div>
+      <div class="next"><ul><li>흐르는 동안 상태를 어떻게 지키는지는 <a href="../flink/checkpoint.html">체크포인트와 장애 복구</a></li></ul></div>
     </section>

@@ -1,0 +1,338 @@
+<!--
+title: Kafka 중복 없애기와 exactly-once
+description: at-least-once에서 남는 중복을 멱등 쓰기와 트랜잭션으로 없애는 방법과 그 범위
+lead: at-least-once에서 남는 중복이 어디서 다시 생기는지 짚고, 멱등 쓰기와 트랜잭션으로 경로마다 결과가 한 번만 남게 하는 방법을 따라간다.
+-->
+    <section class="chapter">
+      <h2>중복이 남는 자리</h2>
+      <h3>다시 보내고 다시 읽는 원인</h3>
+      <div class="table-wrap"><table>
+        <tr><th>상황</th><th>왜 다시 오나</th><th>대응</th></tr>
+        <tr><td>프로듀서 응답 유실</td><td><ul><li>저장됐지만 응답을 못 받아 재전송</li></ul></td><td><ul><li><a href="#c2">멱등 프로듀서</a></li></ul></td></tr>
+        <tr><td><a href="delivery-guarantee.html#c3">outbox</a> 재발행</td><td><ul><li>발행 기록 전에 릴레이가 죽음</li></ul></td><td><ul><li>받는 쪽에서 거름</li></ul></td></tr>
+        <tr><td><a href="delivery-guarantee.html#c6">컨슈머 장애</a> · 재배포</td><td><ul><li>마지막 커밋부터 다시 읽음</li></ul></td><td><ul><li>커밋 주기를 짧게</li></ul></td></tr>
+        <tr><td>리밸런스</td><td><ul><li>파티션 담당이 다른 컨슈머로 넘어감</li><li>새 담당은 이전 담당의 커밋부터 읽음</li></ul></td><td><ul><li>뺏기기 직전에 커밋</li><li><code>onPartitionsRevoked()</code>에서</li></ul></td></tr>
+        <tr><td>처리 시간 초과</td><td><ul><li><code>max.poll.interval.ms</code>(기본 5분)를 넘김</li><li>그룹에서 빠져 커밋이 실패함</li><li>같은 구간을 다른 컨슈머가 다시 처리</li></ul></td><td><ul><li>값을 처리 시간보다 넉넉히</li><li><code>max.poll.records</code>를 줄임</li></ul></td></tr>
+      </table></div>
+      <h3>멱등 쓰기와 원자적 커밋</h3>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>at-least-once + 멱등 쓰기</th><th>원자적 커밋</th></tr>
+        <tr><td>방법</td><td><ul><li>두 번 와도 결과가 같게 씀</li></ul></td><td><ul><li>결과와 읽은 위치를 함께 커밋하거나 함께 버림</li></ul></td></tr>
+        <tr><td>예</td><td><ul><li>멱등 프로듀서</li><li>upsert · inbox · 멱등 키</li></ul></td><td><ul><li>Kafka 트랜잭션</li><li>Flink 2단계 커밋</li><li>결과 + 오프셋 저장</li></ul></td></tr>
+        <tr><td>조건</td><td><ul><li>고유 id나 키가 있어야 함</li></ul></td><td><ul><li>결과를 쓰는 곳이 트랜잭션을 지원해야 함</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>재처리는 줄일 수만 있으니 멱등 쓰기나 원자적 커밋으로 중복을 없앤다</li>
+        <li>가장 앞인 프로듀서 재전송을 브로커가 어떻게 거르는지가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>멱등 프로듀서</h2>
+      <h3>seq로 재전송 거르기</h3>
+      <!--fig:v2-delivery-idempotent-->
+      <ol>
+        <li><b>seq 7 보냄</b>
+          <ul>
+            <li>프로듀서는 시작할 때 브로커에게 PID(producer id)를 받는다</li>
+            <li>파티션마다 레코드에 0부터 1씩 느는 seq를 매기고, 배치에는 첫 seq를 붙인다</li>
+            <li>브로커는 (PID, 파티션)마다 최근 배치 5개의 seq 범위를 기억한다</li>
+            <li>그림은 레코드 하나짜리 배치로 줄여 그렸다</li>
+          </ul></li>
+        <li><b>응답 유실</b>
+          <ul>
+            <li>로그에는 저장됐지만 응답이 네트워크에서 사라진다</li>
+            <li>프로듀서는 실패로 알고 재전송한다</li>
+          </ul></li>
+        <li><b>seq 7 재전송</b>
+          <ul>
+            <li>브로커는 이미 받은 seq라 저장하지 않고 성공만 응답한다</li>
+          </ul></li>
+        <li><b>멱등을 끄면</b>
+          <ul>
+            <li>seq가 없어 브로커가 구분하지 못하고 같은 레코드를 두 번 저장한다</li>
+          </ul></li>
+      </ol>
+      <h3>막는 중복과 못 막는 중복</h3>
+      <div class="table-wrap"><table>
+        <tr><th>경우</th><th>막나</th><th>이유</th></tr>
+        <tr><td>같은 인스턴스의 재전송</td><td>막음</td><td><ul><li>같은 PID · 같은 seq</li></ul></td></tr>
+        <tr><td>재전송 중 순서 뒤바뀜</td><td>막음</td><td><ul><li>seq가 비면 브로커가 거절해 다시 받음</li><li>최근 배치 5개를 기억해서 응답 대기 요청 5개 이하면 순서 유지</li></ul></td></tr>
+        <tr><td>앱 재시작 뒤 재전송</td><td>못 막음</td><td><ul><li>재시작하면 새 PID를 받음</li><li>outbox 재발행도 여기에 해당</li></ul></td></tr>
+        <tr><td>같은 데이터를 두 번 <code>send()</code></td><td>못 막음</td><td><ul><li>seq가 다르게 붙음</li></ul></td></tr>
+        <tr><td>여러 파티션의 원자성</td><td>못 막음</td><td><ul><li>seq는 파티션마다 따로</li><li>한 번에 묶으려면 <a href="#c4">Kafka 트랜잭션</a></li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>같은 프로듀서 인스턴스의 재전송은 브로커가 PID와 seq로 거른다</li>
+        <li>앱 재시작이나 컨슈머 재처리로 같은 데이터가 다시 오는 중복은 받는 쪽이 거르는 일로 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li><code>enable.idempotence</code>를 직접 주지 않고 <code>acks</code>≠all이나 <code>retries=0</code>을 주면 멱등이 꺼진다 (Kafka 4.4.0)</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>멱등 소비</h2>
+      <h3>중복 쓰기를 막는 방법</h3>
+      <div class="table-wrap"><table>
+        <tr><th>방법</th><th>하는 일</th><th>맞는 경우</th></tr>
+        <tr><td>upsert</td><td><ul><li>같은 키를 덮어씀</li></ul></td><td><ul><li>최신 상태 저장 (프로필 · 상품)</li><li>누적 처리에는 안 맞음</li></ul></td></tr>
+        <tr><td>inbox</td><td><ul><li>처리한 <code>event_id</code>를 기록</li><li>이미 있으면 건너뜀</li></ul></td><td><ul><li>누적 · 상태 전이 (적립, 재고 차감)</li><li>고유 id가 있어야 함</li></ul></td></tr>
+        <tr><td>결과 + 오프셋 저장</td><td><ul><li>결과와 읽은 위치를 한 DB 트랜잭션에</li><li>시작할 때 그 위치로 <code>seek()</code></li></ul></td><td><ul><li>결과 저장소가 하나일 때</li><li>Kafka 그룹 커밋은 안 씀</li></ul></td></tr>
+        <tr><td>멱등 키</td><td><ul><li>외부 API에 <code>event_id</code>를 넘김</li><li>API가 같은 요청을 한 번만 반영</li></ul></td><td><ul><li>결제 · 알림 같은 되돌릴 수 없는 호출</li><li>미지원이면 at-least-once + 보정</li></ul></td></tr>
+      </table></div>
+      <h3>inbox 흐름</h3>
+      <!--fig:v2-delivery-inbox-->
+      <ol>
+        <li><b>poll</b>
+          <ul>
+            <li>토픽에서 이벤트를 읽는다</li>
+            <li>보내는 쪽이 넣어 둔 <code>event_id</code>가 함께 온다</li>
+          </ul></li>
+        <li><b>event_id 기록</b>
+          <ul>
+            <li>DB 트랜잭션을 열고 inbox 테이블에 <code>event_id</code>를 넣는다</li>
+            <li><code>event_id</code>에 유니크 제약을 걸고 충돌은 무시하게 넣어서, 이미 있으면 0건이 된다</li>
+          </ul></li>
+        <li><b>반영 또는 건너뜀</b>
+          <ul>
+            <li>1건 들어갔으면 정산에 반영한다</li>
+            <li>0건이면 이미 처리한 이벤트라 건너뛴다</li>
+          </ul></li>
+        <li><b>COMMIT</b>
+          <ul>
+            <li>inbox 기록과 정산 반영이 함께 남거나 함께 없어진다</li>
+          </ul></li>
+        <li><b>오프셋 커밋</b>
+          <ul>
+            <li>DB COMMIT 뒤에 커밋한다</li>
+            <li>그 사이에 죽어 다시 읽어도 2번에서 0건이라 한 번만 반영된다</li>
+          </ul></li>
+      </ol>
+      <div class="sum"><ul>
+        <li>고유 id나 키가 있고 받는 쪽이 지원하면, 처리 성격에 맞는 방법으로 같은 이벤트를 한 번만 반영한다</li>
+        <li>Kafka에서 읽어 Kafka에 쓰는 처리는 DB 없이 결과와 오프셋을 한 번에 커밋하는 길이 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>Kafka 트랜잭션</h2>
+      <!--fig:v2-delivery-txn-->
+      <ol>
+        <li><b>begin</b>
+          <ul>
+            <li>트랜잭션마다 <code>beginTransaction()</code>으로 시작하고, 클라이언트 안에서 상태만 바꾼다</li>
+          </ul></li>
+        <li><b>결과 send</b>
+          <ul>
+            <li>트랜잭션 코디네이터: 트랜잭션 상태를 <code>__transaction_state</code> 토픽에 기록하는 브로커</li>
+            <li>결과는 출력 토픽에 들어가지만, 커밋된 것만 읽는 컨슈머(<a href="#c5"><code>read_committed</code></a>)는 아직 못 본다</li>
+          </ul></li>
+        <li><b>오프셋 전달</b>
+          <ul>
+            <li><code>sendOffsetsToTransaction()</code>으로 입력 오프셋을 같은 트랜잭션에 넣는다</li>
+            <li><code>__consumer_offsets</code>: 그룹이 커밋한 오프셋을 저장하는 내부 토픽</li>
+            <li>컨슈머는 따로 커밋하지 않는다</li>
+          </ul></li>
+        <li><b>commit</b>
+          <ul>
+            <li>코디네이터가 커밋 준비를 <code>__transaction_state</code>에 먼저 기록한다</li>
+            <li>이 기록이 끝나면 앱이 죽어도 커밋은 끝까지 진행된다</li>
+          </ul></li>
+        <li><b>커밋 마커</b>
+          <ul>
+            <li>코디네이터가 이 트랜잭션에 쓰인(코디네이터에 등록된) 모든 파티션에 커밋 마커를 쓰고 완료를 기록한다</li>
+            <li>마커가 쓰이면 결과와 오프셋이 함께 보인다</li>
+            <li>4번 전에 죽으면 abort 마커가 쓰여 함께 버려진다</li>
+            <li>abort는 <a href="#c5">트랜잭션 시간 초과</a>나 <a href="#c6">새 인스턴스의 펜싱</a> 때 코디네이터가 한다</li>
+          </ul></li>
+      </ol>
+      <div class="sum"><ul>
+        <li>결과와 입력 오프셋이 한 트랜잭션에 묶여 함께 보이거나 함께 버려진다</li>
+        <li>"보인다"가 읽는 쪽 설정에 달렸다는 점이 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="read_committed와 LSO"><code>read_committed</code>와 LSO</h2>
+      <!--fig:v2-delivery-lso-->
+      <ul>
+        <li><b><code>isolation.level</code> 기본값은 <code>read_uncommitted</code></b>
+          <ul>
+            <li>커밋 전 레코드와 abort된 레코드도 읽는다</li>
+            <li><a href="#c4">앞 장</a>의 abort된 결과를 걸러 내는 효과는 읽는 쪽이 <code>read_committed</code>일 때만 생긴다</li>
+          </ul></li>
+        <li><b><code>read_committed</code>는 LSO까지만 읽음</b>
+          <ul>
+            <li>LSO (last stable offset): 아직 안 끝난 트랜잭션 중 가장 오래된 것의 시작 위치</li>
+            <li>열린 트랜잭션이 없으면 LSO는 컨슈머가 읽을 수 있는 끝과 같다</li>
+            <li>예: T2가 3에서 열려 있으면 4 · 6 · 8의 일반 레코드도 못 읽고 3 앞까지만 읽는다</li>
+            <li>abort된 레코드는 브로커가 함께 알려 주는 목록으로 클라이언트가 걸러낸다</li>
+          </ul></li>
+        <li><b>오래 열린 트랜잭션</b>
+          <ul>
+            <li>트랜잭션 하나가 오래 열려 있으면 그 뒤에 커밋된 레코드도 못 읽어 lag이 쌓인 것처럼 보인다</li>
+            <li><code>transaction.timeout.ms</code>(기본 60초) 안에 커밋하지 않으면 코디네이터가 abort한다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>읽는 쪽이 <code>read_committed</code>여야 abort된 결과가 안 보이며, 그 대가로 열린 트랜잭션 뒤는 기다린다</li>
+        <li>멈춘 줄 알았던 옛 인스턴스가 깨어나 같은 결과를 또 쓰는 경우가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="펜싱">좀비 인스턴스와 펜싱</h2>
+      <ul>
+        <li><b>좀비 인스턴스</b>
+          <ul>
+            <li>멈춘 줄 알았던 옛 인스턴스가 깨어나 같은 입력의 결과를 또 쓴다</li>
+          </ul></li>
+        <li><b><code>transactional.id</code></b>
+          <ul>
+            <li>트랜잭션 프로듀서에 주는 이름 (없으면 트랜잭션을 쓸 수 없다)</li>
+            <li>같은 일을 맡은 인스턴스는 재시작해도 같은 <code>transactional.id</code>를 쓴다</li>
+          </ul></li>
+        <li><b>epoch로 막기</b>
+          <ul>
+            <li>epoch: 코디네이터가 <code>transactional.id</code>마다 매기는 세대 번호</li>
+            <li><code>initTransactions()</code>: 트랜잭션 프로듀서가 시작할 때 한 번 부르는 호출</li>
+            <li>새 인스턴스가 이것을 부르면 epoch가 오르고 옛 인스턴스의 열린 트랜잭션은 abort된다</li>
+            <li>펜싱: 낮은 epoch로 오는 요청을 거절하는 것 (<code>ProducerFencedException</code>)</li>
+          </ul></li>
+        <li><b>트랜잭션 버전 2 (KIP-890, 4.0 이상 클라이언트 · <code>transaction.version=2</code> 클러스터)</b>
+          <ul>
+            <li>트랜잭션이 끝날 때마다 epoch를 올려 늦게 도착한 앞 트랜잭션의 쓰기를 거절한다</li>
+            <li>거절되므로 그 쓰기가 다음 트랜잭션에 섞이지 않는다</li>
+            <li>끝난 트랜잭션 뒤에 늦게 쓰인 레코드가 LSO를 멈추는 일도 막는다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>같은 <code>transactional.id</code>를 쓰면 새 인스턴스가 epoch를 올려 옛 인스턴스의 요청이 거절된다</li>
+        <li>이 과정을 직접 짜지 않고 프레임워크에 맡기는 길이 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>프레임워크의 exactly-once</h2>
+      <h3>Kafka Streams</h3>
+      <ul>
+        <li><b><code>processing.guarantee=exactly_once_v2</code></b>
+          <ul>
+            <li>앞의 트랜잭션 과정을 Streams가 대신한다</li>
+            <li>상태 저장소의 changelog(상태 변경을 담는 토픽) 쓰기도 같은 트랜잭션에 들어간다</li>
+            <li>기본값은 <code>at_least_once</code></li>
+          </ul></li>
+        <li><b><code>commit.interval.ms</code> 기본값</b>
+          <ul>
+            <li><code>exactly_once_v2</code>면 100ms, 아니면 30초</li>
+            <li>커밋해야 <code>read_committed</code>로 읽는 쪽에 결과가 보이므로 주기를 줄인다</li>
+          </ul></li>
+      </ul>
+      <h3>Flink 2단계 커밋</h3>
+      <ul>
+        <li><b>체크포인트에 맞춘 트랜잭션</b>
+          <ul>
+            <li>체크포인트로 복구하면 바깥에 이미 쓴 결과가 남는다</li>
+            <li>이를 막으려고 싱크가 트랜잭션으로 쓰고 체크포인트가 완료될 때 커밋한다</li>
+            <li>흐름은 <a href="../flink/sink-exactly-once.html">Flink 싱크의 exactly-once</a></li>
+          </ul></li>
+        <li><b>Kafka 싱크의 <code>transaction.timeout.ms</code></b>
+          <ul>
+            <li>체크포인트 간격 + 복구 시간보다 길게 잡는다</li>
+            <li>브로커의 <code>transaction.max.timeout.ms</code>(기본 15분) 이하로 잡는다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>Streams는 <code>exactly_once_v2</code>로, Flink는 2단계 커밋 싱크로 트랜잭션을 대신 다룬다</li>
+        <li>경로마다 어느 방법을 고르는지가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>경로별 방법</h2>
+      <div class="table-wrap"><table>
+        <tr><th>경로</th><th>방법</th></tr>
+        <tr><td>Kafka → Kafka</td><td><ul><li>Kafka 트랜잭션 또는 Streams <code>exactly_once_v2</code></li><li>읽는 쪽 <code>read_committed</code></li></ul></td></tr>
+        <tr><td>DB → Kafka</td><td><ul><li><a href="delivery-guarantee.html#c3">outbox</a> + 멱등 프로듀서</li><li>남는 재발행 중복은 받는 쪽 inbox</li></ul></td></tr>
+        <tr><td>Kafka → DB</td><td><ul><li>inbox 또는 결과 + 오프셋 저장</li></ul></td></tr>
+        <tr><td>Kafka → 외부 API</td><td><ul><li>멱등 키</li><li>없으면 at-least-once + 보정</li></ul></td></tr>
+        <tr><td>Kafka → Flink → 바깥</td><td><ul><li>Flink 2단계 커밋 싱크</li><li>지원하지 않는 싱크는 멱등 쓰기</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>Kafka 안에서 끝나는 경로는 Kafka 트랜잭션과 읽는 쪽 <code>read_committed</code>로 한 번을 만든다</li>
+        <li>바깥으로 나가는 경로는 받는 쪽의 멱등 쓰기, 또는 결과와 위치를 함께 커밋하는 저장소 · 싱크로 만든다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>설정 한눈에</h2>
+      <h3>프로듀서 (Kafka 4.4.0 기준)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>enable.idempotence</code></td><td>true</td><td><ul><li>PID · seq로 재전송 중복을 거름</li></ul></td></tr>
+        <tr><td><code>max.in.flight.requests.per.connection</code></td><td>5</td><td><ul><li>멱등이면 5 이하여야 함</li></ul></td></tr>
+        <tr><td><code>transactional.id</code></td><td>없음</td><td><ul><li>주면 트랜잭션을 쓸 수 있음</li><li>멱등이 꺼져 있으면 <code>ConfigException</code></li></ul></td></tr>
+        <tr><td><code>transaction.timeout.ms</code></td><td>60초</td><td><ul><li>지나도록 커밋 안 하면 코디네이터가 abort</li><li>커밋 주기보다 길게</li></ul></td></tr>
+      </table></div>
+      <h3>컨슈머 (Kafka 4.4.0 기준)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>isolation.level</code></td><td>read_uncommitted</td><td><ul><li>트랜잭션 토픽을 읽으면 read_committed</li></ul></td></tr>
+        <tr><td><code>max.poll.interval.ms</code></td><td>5분</td><td><ul><li>넘으면 그룹에서 빠져 리밸런스</li></ul></td></tr>
+        <tr><td><code>max.poll.records</code></td><td>500</td><td><ul><li>줄이면 poll 한 번의 처리 시간이 줄어듦</li></ul></td></tr>
+      </table></div>
+      <h3>브로커 (Kafka 4.4.0 기준)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>producer.id.expiration.ms</code></td><td>1일</td><td><ul><li>마지막 쓰기 뒤 PID 상태를 기억하는 기간</li><li>진행 중인 트랜잭션의 PID는 지우지 않음</li></ul></td></tr>
+        <tr><td><code>transaction.max.timeout.ms</code></td><td>15분</td><td><ul><li>프로듀서가 요청할 수 있는 최대 트랜잭션 시간</li><li>넘게 요청하면 초기화가 실패함</li></ul></td></tr>
+        <tr><td><code>transactional.id.expiration.ms</code></td><td>7일</td><td><ul><li>이 기간 동안 안 쓰인 <code>transactional.id</code> 상태를 지움</li></ul></td></tr>
+      </table></div>
+      <h3>Kafka Streams (Kafka 4.4.0 기준)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>기본값</th><th>하는 일</th></tr>
+        <tr><td><code>processing.guarantee</code></td><td>at_least_once</td><td><ul><li>exactly_once_v2면 트랜잭션으로 처리</li></ul></td></tr>
+        <tr><td><code>commit.interval.ms</code></td><td>30초</td><td><ul><li>exactly_once_v2면 기본값이 100ms</li></ul></td></tr>
+      </table></div>
+    </section>
+
+    <section class="chapter">
+      <h2>한 장 요약</h2>
+      <ol>
+        <li><b>중복이 남는 자리</b>
+          <ul>
+            <li>재전송 · 재처리는 줄일 수만 있어 멱등 쓰기나 원자적 커밋으로 없앤다</li>
+          </ul></li>
+        <li><b>멱등 프로듀서</b>
+          <ul>
+            <li>같은 인스턴스의 재전송은 PID · seq로 브로커가 거른다</li>
+          </ul></li>
+        <li><b>멱등 소비</b>
+          <ul>
+            <li>upsert · inbox · 결과 + 오프셋 저장 · 멱등 키 중 처리 성격에 맞게 고른다</li>
+          </ul></li>
+        <li><b>Kafka 트랜잭션</b>
+          <ul>
+            <li>결과와 입력 오프셋을 한 트랜잭션으로 커밋하거나 버린다</li>
+          </ul></li>
+        <li><b><code>read_committed</code>와 LSO</b>
+          <ul>
+            <li>abort된 결과는 읽는 쪽이 <code>read_committed</code>일 때만 걸러지고, 열린 트랜잭션 뒤는 기다린다</li>
+          </ul></li>
+        <li><b>좀비 인스턴스와 펜싱</b>
+          <ul>
+            <li>같은 <code>transactional.id</code>와 epoch로 옛 인스턴스의 쓰기를 거절한다</li>
+          </ul></li>
+        <li><b>프레임워크의 exactly-once</b>
+          <ul>
+            <li>Streams <code>exactly_once_v2</code>, Flink 2단계 커밋 싱크</li>
+          </ul></li>
+        <li><b>경로별 방법</b>
+          <ul>
+            <li>Kafka 안은 트랜잭션 + <code>read_committed</code>, 바깥은 멱등 쓰기나 결과 + 위치를 함께 커밋하는 저장소 · 싱크</li>
+            <li>outbox와 inbox를 짝으로 쓰면 DB → Kafka → DB에서 결과가 한 번만 남는다</li>
+          </ul></li>
+      </ol>
+      <div class="next"><ul><li>체크포인트에 맞춘 2단계 커밋의 흐름은 <a href="../flink/sink-exactly-once.html">Flink 싱크의 exactly-once</a></li></ul></div>
+    </section>

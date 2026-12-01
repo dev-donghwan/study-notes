@@ -1,218 +1,365 @@
 <!--
 title: Kafka 복제와 ISR
-description: 팔로워가 리더를 따라가는 방법, ISR과 HW, 리더 선출과 leader epoch
-lead: 한 파티션의 복제본들이 어떻게 같은 로그를 갖게 되고, 리더가 바뀌어도 커밋된 레코드가 남는지 따라간다.
+description: 팔로워가 리더를 따라가는 방법, HW와 ISR, 리더 선출과 ELR, leader epoch
+lead: 한 파티션의 복제본들이 fetch로 같은 로그를 갖게 되는 과정에서 시작해, 리더가 바뀌어도 커밋된 레코드가 남는 이유까지 따라간다.
 -->
+
     <section class="chapter">
-      <h2 data-toc="fetch와 HW">복제 흐름: fetch와 HW</h2>
-      <p class="lead">팔로워가 리더에게 가져가는(fetch) 방식이고, HW는 그 fetch 요청과 응답을 타고 퍼진다.</p>
-      <!--fig:kafka-repl-fetch-->
+      <h2 data-toc="복제 구성">한 파티션의 복제 구성</h2>
+      <!--fig:v2-replication-overview-->
       <ol>
-        <li><b>리더에 4 씀</b>
+        <li><b>프로듀서가 리더에 씀</b>
           <ul>
-            <li>리더 LEO가 5가 됨. HW는 아직 4</li>
-            <li>컨슈머는 HW 앞(3까지)만 읽음</li>
+            <li>복제본: 한 파티션의 로그 사본 (복제 계수 3이면 브로커 셋에 하나씩)</li>
+            <li>리더: 기본 설정에서 그 파티션의 쓰기와 읽기를 모두 받는 복제본</li>
+            <li>예: 복제본 A · B · C 중 리더는 A</li>
           </ul></li>
-        <li><b>팔로워 fetch (4부터)</b>
+        <li><b>팔로워가 리더에게 fetch 요청</b>
           <ul>
-            <li>팔로워가 "4부터 줘"라고 요청 = 자기 LEO가 4라는 뜻</li>
-            <li>4를 받아 LEO 5. 응답에 실린 리더 HW 4를 자기 HW로 씀</li>
+            <li>팔로워: 리더 로그를 가져와 자기 로그 뒤에 붙이는, 리더가 아닌 복제본</li>
+            <li>리더가 밀어 넣지 않고 팔로워가 "몇 번 오프셋부터 줘"라고 요청함</li>
           </ul></li>
-        <li><b>다음 fetch (5부터)</b>
+        <li><b>컨슈머가 리더에서 읽음</b>
           <ul>
-            <li>리더는 이 요청으로 팔로워 LEO가 5임을 앎</li>
-            <li>ISR 전원의 LEO 중 가장 작은 값 = 5 → 리더 HW 5</li>
-            <li>이때 4를 <code>acks=all</code>로 보낸 프로듀서에게 성공 응답이 나감</li>
-          </ul></li>
-        <li><b>팔로워 HW 갱신</b>
-          <ul>
-            <li>그 fetch의 응답에 실린 HW 5로 팔로워 HW도 5가 됨</li>
-            <li>팔로워 HW는 리더보다 fetch 한 번만큼 늦음</li>
+            <li>리더 로그에 있어도 팔로워에 다 복제되기 전인 레코드는 컨슈머에게 주지 않음</li>
+            <li>그 경계를 정하는 방법은 <a href="#c2">fetch와 HW</a></li>
           </ul></li>
       </ol>
+      <div class="sum"><ul>
+        <li>리더가 쓰고 팔로워가 fetch로 따라오는 구조라 복제본마다 로그 끝이 잠깐씩 다르다</li>
+        <li>그래서 컨슈머에게 어디까지 줄지, 그 위치를 팔로워에게 어떻게 알리는지가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="fetch와 HW">fetch와 HW</h2>
+      <h3>LEO와 HW</h3>
       <div class="table-wrap"><table>
         <tr><th>용어</th><th>뜻</th></tr>
         <tr><td>LEO (log end offset)</td><td><ul><li>그 복제본 로그에 다음으로 쓸 오프셋</li></ul></td></tr>
-        <tr><td>HW (high watermark)</td><td><ul><li>ISR 전원이 가진 위치. ISR 중 가장 작은 LEO</li><li>HW 앞의 레코드 = 커밋된 레코드. 컨슈머는 여기까지만 읽음</li></ul></td></tr>
+        <tr><td>HW (high watermark)</td><td><ul><li>모든 복제본이 가진 위치 = 복제본 LEO 중 가장 작은 값</li><li>리더가 정하고, fetch 응답에 실어 팔로워에게 알림</li></ul></td></tr>
+        <tr><td>커밋된 레코드</td><td><ul><li>HW 앞의 레코드라 컨슈머가 읽을 수 있음</li><li>컨슈머의 오프셋 커밋과는 다른 말</li></ul></td></tr>
       </table></div>
+      <h3>HW가 퍼지는 순서</h3>
+      <!--fig:v2-replication-fetch-->
+      <ol>
+        <li><b>리더에 4 씀</b>
+          <ul>
+            <li>리더 LEO가 5가 되지만 HW는 아직 4라 컨슈머는 3까지만 읽음</li>
+            <li>그림은 B만 그리고, C도 B와 똑같이 따라온다고 둠</li>
+          </ul></li>
+        <li><b>B fetch (4부터)</b>
+          <ul>
+            <li>"4부터 줘"라는 요청이 곧 B의 LEO가 4라는 뜻</li>
+            <li>B는 4를 받아 LEO 5가 되고, 응답에 실린 리더 HW 4를 자기 HW로 씀</li>
+          </ul></li>
+        <li><b>B fetch (5부터)</b>
+          <ul>
+            <li>리더는 이 요청으로 B LEO가 5임을 앎 → 가장 작은 LEO 5 → 리더 HW 5</li>
+            <li><code>acks=all</code>: HW가 그 레코드를 넘어야 프로듀서에게 성공 응답을 보내는 설정</li>
+            <li>그래서 이때 4를 <code>acks=all</code>로 보낸 프로듀서에게 성공 응답이 나감</li>
+            <li><code>acks=1</code>이었다면 1단계에서 리더에 쓰자마자 응답이 나감</li>
+          </ul></li>
+        <li><b>B HW 갱신</b>
+          <ul>
+            <li>그 fetch의 응답에 실린 HW 5로 B HW도 5가 됨</li>
+            <li>팔로워 HW는 리더 HW보다 fetch 한 번만큼 늦음</li>
+          </ul></li>
+      </ol>
+      <div class="sum"><ul>
+        <li>리더는 팔로워의 fetch 위치로 LEO를 알고, 가장 작은 LEO를 HW로 삼아 그 앞을 커밋으로 친다</li>
+        <li>팔로워 하나가 멈추면 HW도 멈추는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>팔로워 HW는 늦게 따라오는 값이라, 팔로워가 가진 커밋 범위를 그 HW로 판단하면 안 됨 (<a href="#c5">leader epoch</a>)</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2>ISR</h2>
-      <p class="lead">HW를 계산할 때 기다려 주는 복제본의 목록. 너무 느린 팔로워는 빼서 쓰기가 멈추지 않게 한다.</p>
-      <!--fig:kafka-isr-->
+      <h3>ISR과 HW</h3>
+      <!--fig:v2-replication-isr-->
       <ol>
-        <li><b>ISR (in-sync replicas)</b>
+        <li><b>ISR</b>
           <ul>
-            <li>리더와, 리더를 충분히 따라잡은 팔로워의 집합</li>
-            <li>HW는 ISR 안의 LEO만 보고 정함</li>
+            <li>ISR(in-sync replicas): 리더와, 리더를 충분히 따라잡은 팔로워의 집합</li>
+            <li>HW는 모든 복제본이 아니라 ISR 안의 LEO를 보고 정함 (<a href="#c2">fetch와 HW</a>의 정의를 좁힘)</li>
           </ul></li>
         <li><b>HW</b>
           <ul>
-            <li>리더 LEO 6, 팔로워 A LEO 5 → HW 5</li>
+            <li>예: 리더 A LEO 6, B LEO 5 → HW 5</li>
             <li>리더에만 있는 5는 아직 커밋 전이라 컨슈머에게 안 보임</li>
+            <li>4.4.0 리더는 따라잡아 ISR에 들어올 팔로워가 있으면 그 LEO도 기다림</li>
           </ul></li>
         <li><b>ISR 밖 팔로워</b>
           <ul>
-            <li>팔로워 B는 많이 뒤처져 ISR에서 빠짐</li>
-            <li>HW 계산에서 빠지므로 B 때문에 HW가 멈추지 않음</li>
-            <li>리더 후보도 아님</li>
+            <li>C는 많이 뒤처져 ISR에서 빠짐</li>
+            <li>HW 계산에서 빠지므로 C 때문에 HW가 2에 멈추지 않음</li>
+            <li>C는 리더 후보에서도 빠짐 (<a href="#c4">리더 선출</a>)</li>
           </ul></li>
       </ol>
-
-      <h3>ISR 이탈과 복귀</h3>
-      <div class="table-wrap"><table>
-        <tr><th>변화</th><th>조건</th><th>누가 정하나</th></tr>
-        <tr><td>ISR에서 빠짐</td><td><ul><li><code>replica.lag.time.max.ms</code>(기본 30초) 동안 리더 LEO까지 따라오지 못함</li><li>팔로워가 죽거나 fetch를 멈춘 경우도 같음</li></ul></td><td><ul><li>리더가 판단해 컨트롤러에 변경 요청</li></ul></td></tr>
-        <tr><td>ISR로 돌아옴</td><td><ul><li>팔로워 LEO가 리더 HW를 따라잡음</li></ul></td><td><ul><li>리더가 판단해 컨트롤러에 변경 요청</li></ul></td></tr>
-      </table></div>
-      <ul class="figcap"><li>뒤처진 정도를 레코드 개수가 아니라 시간으로 잰다. 순간적으로 몰리는 쓰기에 ISR이 흔들리지 않게 하려는 것</li></ul>
+      <h3>ISR 이탈과 복귀 (Kafka 4.4.0 기준)</h3>
+      <ul>
+        <li><b>느려서 빠짐</b>
+          <ul>
+            <li><code>replica.lag.time.max.ms</code> 동안 리더 LEO까지 못 따라오면 빠짐</li>
+            <li>그 시간 동안 fetch를 안 보낸 팔로워도 같음</li>
+            <li>리더가 판단해 컨트롤러에 <code>AlterPartition</code>으로 요청함</li>
+            <li>컨트롤러: 파티션마다 ISR · 리더를 기록하고 리더를 뽑는 KRaft 노드</li>
+          </ul></li>
+        <li><b>브로커가 죽어 빠짐</b>
+          <ul>
+            <li><code>broker.session.timeout.ms</code> 동안 하트비트가 없으면 컨트롤러가 브로커를 펜싱</li>
+            <li>펜싱: 컨트롤러가 그 브로커를 죽은 것으로 표시해 리더 후보와 ISR에서 빼는 것</li>
+            <li>예외: ISR의 마지막 하나는 남을 수 있음 (<a href="#c4">리더 선출</a>의 켜지는 조건)</li>
+          </ul></li>
+        <li><b>ISR로 돌아옴</b>
+          <ul>
+            <li>팔로워 LEO가 리더 HW를 따라잡으면 돌아옴</li>
+            <li>리더가 판단해 컨트롤러에 <code>AlterPartition</code>으로 요청함</li>
+          </ul></li>
+        <li><b>레코드 개수가 아니라 시간으로 재는 이유</b>
+          <ul>
+            <li>순간적으로 몰리는 쓰기에 ISR이 흔들리지 않게 하려는 것</li>
+          </ul></li>
+      </ul>
+      <h3><code>min.insync.replicas</code></h3>
+      <ul>
+        <li><b>ISR이 이 값보다 작아지면</b>
+          <ul>
+            <li><code>acks=all</code> 쓰기를 거절함 (<code>NotEnoughReplicas</code>)</li>
+            <li>HW가 더 늘지 않음</li>
+            <li><code>acks=1</code>로 리더에 쓴 레코드도 HW가 멈춰 컨슈머에게 안 보임</li>
+          </ul></li>
+        <li><b>예: 복제 계수 3 · <code>min.insync.replicas=2</code></b>
+          <ul>
+            <li>C가 빠져 ISR {A, B}면 쓰기 · HW 모두 정상</li>
+            <li>B까지 빠져 ISR {A}면 HW가 멈춤 → B는 커밋된 레코드를 모두 가진 채로 빠진 것</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>HW는 ISR 안의 가장 작은 LEO를 넘지 않아서, 커밋된 레코드는 ISR의 모든 복제본에 있다</li>
+        <li>그래서 리더가 죽으면 ISR에서 새 리더를 뽑으면 되고, ISR이 비면 어떻게 하나가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>복제 계수와 <code>min.insync.replicas</code>는 기본값이 1이라 직접 올리지 않으면 ISR이 리더 하나로 줄어도 쓰기가 계속됨</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2>리더 선출</h2>
-      <p class="lead">리더가 죽으면 KRaft 컨트롤러가 ISR 안에서 새 리더를 고른다. ISR에는 커밋된 레코드가 다 있으므로 유실이 없다.</p>
-      <h3>리더 선출 순서</h3>
+      <h3>선출에 쓰는 말</h3>
+      <div class="table-wrap"><table>
+        <tr><th>용어</th><th>뜻</th></tr>
+        <tr><td>복제본 목록</td><td><ul><li>파티션마다 정해 둔 복제본 순서 (예: [A, B, C])</li></ul></td></tr>
+        <tr><td>ELR (eligible leader replicas)</td><td><ul><li>ISR에서 빠졌지만 커밋된 레코드를 다 가진 것이 보장된 복제본</li></ul></td></tr>
+        <tr><td>unclean 선출</td><td><ul><li>커밋된 레코드를 다 가졌다는 보장 없이 리더를 고르는 선출</li></ul></td></tr>
+      </table></div>
+      <h3>선출 순서 (리더가 펜싱된 뒤, Kafka 4.4.0 <code>PartitionChangeBuilder</code> 기준)</h3>
       <ol>
         <li><b>ISR 안에서</b>
           <ul>
-            <li>복제본 목록 순서대로 보며, 살아 있고 ISR에 있는 첫 복제본</li>
+            <li>복제본 목록 순서대로 보며 ISR에 있고 살아 있는 첫 복제본을 고름</li>
+            <li>ISR에는 커밋된 레코드가 다 있으므로 유실이 없음</li>
           </ul></li>
-        <li><b>ISR이 비었으면 ELR에서</b>
+        <li><b>ISR이 비었으면 ELR에서 (ELR 켜짐)</b>
           <ul>
-            <li>ELR(eligible leader replicas): ISR에서 빠졌지만 커밋된 레코드를 다 가진 것이 보장된 복제본</li>
-            <li>아래 "ELR" 참고</li>
+            <li>복제본 목록 순서대로 ELR에 있고 살아 있는 첫 복제본을 고름</li>
           </ul></li>
-        <li><b>그래도 없으면 멈춤</b>
+        <li><b>ELR도 비었으면 마지막 리더 (ELR 켜짐)</b>
           <ul>
-            <li>리더 없이 파티션이 멈춤 (읽기 · 쓰기 불가)</li>
-            <li><code>unclean.leader.election.enable=true</code>일 때만 ISR 밖 복제본을 리더로 뽑음 → 그 복제본에 없던 레코드는 유실</li>
+            <li>리더가 없어지기 직전의 리더가 펜싱이 풀리면 그것을 리더로 씀</li>
+            <li>컨트롤러는 이 선출을 unclean 선출로 기록하고 ISR을 그 복제본 하나로 다시 시작함</li>
+          </ul></li>
+        <li><b>그래도 없으면</b>
+          <ul>
+            <li><code>unclean.leader.election.enable=true</code>면 ISR 밖 복제본을 리더로 씀</li>
+            <li>그 복제본에 없던 레코드는 유실 (예시: <a href="../kafka/delivery-guarantee.html#c1">유실 · 중복 · exactly-once</a>)</li>
+            <li>꺼져 있으면(기본값) 리더 없이 파티션이 멈춤 (읽기 · 쓰기 불가)</li>
           </ul></li>
       </ol>
-      <ul class="figcap"><li>순서는 Kafka 4.4.0 <code>PartitionChangeBuilder</code>의 선출 코드 기준</li></ul>
-
-      <h3>ISR 크기와 쓰기 가용성 (복제 계수 3 · <code>min.insync.replicas=2</code> 예시)</h3>
-      <div class="table-wrap"><table>
-        <tr><th>ISR 크기</th><th><code>acks=all</code> 쓰기</th><th>리더가 죽으면</th></tr>
-        <tr><td>3</td><td><ul><li>성공</li></ul></td><td><ul><li>남은 ISR 중 하나가 리더</li></ul></td></tr>
-        <tr><td>2</td><td><ul><li>성공</li></ul></td><td><ul><li>남은 ISR 하나가 리더</li></ul></td></tr>
-        <tr><td>1 (리더만)</td><td><ul><li>거절 (<code>NotEnoughReplicas</code>)</li><li>프로듀서는 재시도하다 시간이 다 되면 실패</li></ul></td><td><ul><li>ISR이 비어 ELR에서 고름</li><li>ELR도 없으면 파티션이 멈춤</li></ul></td></tr>
-      </table></div>
-
       <h3>ELR (KIP-966)</h3>
       <ul>
         <li><b>생긴 이유</b>
           <ul>
-            <li>ISR이 <code>min.insync.replicas</code> 아래로 줄면 쓰기가 거절되어 HW가 더 늘지 않음</li>
-            <li>그 시점에 ISR에서 빠진 복제본은 커밋된 레코드를 다 갖고 있음</li>
-            <li>이런 복제본을 ELR로 기록해, ISR이 비어도 unclean 선출 없이 리더로 씀</li>
+            <li>ISR이 <code>min.insync.replicas</code> 아래로 줄면 HW가 멈춤 (<a href="#c3">ISR</a>)</li>
+            <li>ISR을 그 아래로 줄이며 빠진 복제본과 그 뒤에 빠진 복제본은 커밋된 레코드를 다 가짐</li>
+            <li>컨트롤러가 이런 복제본을 ELR로 기록해 두고, ISR이 비어도 unclean 선출 없이 리더로 씀</li>
+            <li>비정상 종료 뒤 다시 등록한 브로커는 ELR에서 뺌</li>
           </ul></li>
         <li><b>켜지는 조건</b>
           <ul>
-            <li>4.4.0의 기본 기능 버전은 <code>eligible.leader.replicas.version=1</code></li>
-            <li>메타데이터 버전 4.1 이상으로 새로 만든 클러스터에서 켜짐</li>
-            <li>업그레이드한 클러스터는 기능 버전을 직접 올려야 함 (<code>kafka-features.sh</code>)</li>
+            <li>Kafka 4.1 이상으로 새로 만든 클러스터는 기본으로 켜짐</li>
+            <li>업그레이드한 클러스터는 <code>kafka-features.sh</code>로 <code>eligible.leader.replicas.version=1</code>을 켬</li>
+            <li>꺼져 있으면 펜싱돼도 ISR의 마지막 하나는 빼지 않음 (<a href="#c3">ISR</a>의 펜싱 예외)</li>
+            <li>그 복제본이 돌아오면 1단계로 리더가 됨</li>
           </ul></li>
       </ul>
-
-      <h3>선호 리더</h3>
-      <ul>
-        <li><b>복제본 목록의 첫 번째 = 선호 리더</b>
-          <ul>
-            <li>장애 후 리더가 한 브로커로 몰리면, 선호 리더가 돌아왔을 때 리더를 되돌림</li>
-            <li><code>auto.leader.rebalance.enable</code> 기본 true, <code>leader.imbalance.check.interval.seconds</code> 기본 300초마다 확인</li>
-          </ul></li>
-      </ul>
+      <h3>ISR 크기와 쓰기 · 선출 (복제 계수 3 · <code>min.insync.replicas=2</code> · ELR 켜짐 · unclean 꺼짐)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>ISR 크기</th><th><code>acks=all</code> 쓰기</th><th>리더가 죽으면</th></tr>
+        <tr><td>3</td><td><ul><li>성공</li></ul></td><td><ul><li>남은 ISR 중 하나가 리더</li></ul></td></tr>
+        <tr><td>2</td><td><ul><li>성공</li></ul></td><td><ul><li>남은 ISR 하나가 리더</li></ul></td></tr>
+        <tr><td>1 (리더만)</td><td><ul><li>거절 (<code>NotEnoughReplicas</code>)</li><li>프로듀서는 재시도하다 시간이 다 되면 실패</li></ul></td><td><ul><li>ISR이 비어 ELR에서 고름 (예: 2에서 1로 줄 때 빠진 B)</li><li>ELR도 없으면 마지막 리더, 그것도 없으면 멈춤</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>새 리더는 먼저 ISR → ELR 순으로 커밋된 레코드를 다 가진 쪽에서 고른다</li><li>마지막 리더와 ISR 밖 복제본은 unclean 선출이다</li>
+        <li>새 리더가 정해져도 복제본마다 HW 뒤의 꼬리가 다를 수 있어, 그 꼬리를 어떻게 맞추나가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>ELR을 켜면 브로커 단위 <code>min.insync.replicas</code> 설정이 지워짐</li>
+        <li>클러스터 단위 값이 없으면 컨트롤러 설정값으로 생기므로, 다른 값이 필요하면 클러스터 단위로 바꿈</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2 data-toc="leader epoch">리더가 바뀐 뒤: leader epoch</h2>
-      <p class="lead">리더가 바뀌면 복제본마다 로그 끝이 달라질 수 있다. leader epoch로 어디까지가 맞는 로그인지 정해 맞춘다.</p>
-      <!--fig:kafka-epoch-->
+      <h3>어긋난 꼬리 맞추기 (Kafka 4.4.0 기준)</h3>
+      <!--fig:v2-replication-epoch-->
       <ol>
         <li><b>A가 리더 (epoch 1)</b>
           <ul>
-            <li>리더가 바뀔 때마다 epoch가 1씩 오름. 레코드 배치마다 쓴 시점의 epoch가 붙음</li>
-            <li>A는 3까지 썼고 B는 2까지 받음. 3은 아직 커밋 전</li>
+            <li>leader epoch: 리더가 바뀔 때마다 컨트롤러가 1씩 올리는 번호</li>
+            <li>레코드 배치마다 그 배치를 쓴 시점의 epoch가 붙음</li>
+            <li><a href="#c3">ISR</a> 장의 예 (복제 계수 3 · <code>min.insync.replicas=2</code>): A는 5까지, B는 4까지 가져 5는 커밋 전</li>
           </ul></li>
-        <li><b>A 장애 → B가 리더 (epoch 2)</b>
+        <li><b>B가 리더 (epoch 2)</b>
           <ul>
-            <li>B가 새 리더가 되어 epoch 2로 새 레코드를 3에 씀</li>
-            <li>A의 3과 B의 3은 내용이 다름</li>
+            <li>A가 죽어 B가 새 리더가 되고, epoch 2로 새 레코드를 5에 씀</li>
+            <li>ISR이 B 하나라 <code>min.insync.replicas=2</code>보다 작아 <code>acks=all</code>은 거절됨</li>
+            <li>그래서 이 5는 <code>acks=1</code>로 들어온 레코드</li>
+            <li>A의 5와 B의 5는 내용이 다름</li>
           </ul></li>
-        <li><b>A 복귀 → 3 잘라냄</b>
+        <li><b>A 복귀 → 5 잘라냄</b>
           <ul>
-            <li>A가 팔로워로 돌아와 리더에게 "epoch 1은 어디서 끝났나"를 물음</li>
-            <li>리더 답: 3 (epoch 2가 3부터 시작) → A는 3부터 잘라냄</li>
+            <li>A가 팔로워로 돌아와 "6부터, 마지막으로 받은 epoch는 1"로 fetch 요청</li>
+            <li>B 응답: epoch 1은 5에서 끝남 (epoch 2가 5부터 시작) → A는 5부터 잘라냄</li>
           </ul></li>
-        <li><b>B에서 3을 받아 옴</b>
+        <li><b>B에서 5를 받아 옴</b>
           <ul>
             <li>잘라낸 자리부터 다시 fetch → 두 로그가 같아짐</li>
           </ul></li>
       </ol>
+      <h3>잘린 레코드와 <code>acks</code></h3>
       <ul>
-        <li><b>잘린 A의 3은 유실인가</b>
+        <li><b><code>acks=all</code></b>
           <ul>
-            <li>커밋 전 레코드라 <code>acks=all</code> 프로듀서는 성공 응답을 받지 못함 → 재시도로 다시 보냄</li>
-            <li><code>acks=1</code>이면 성공 응답을 이미 받았으므로 그대로 유실</li>
+            <li>A의 5는 HW를 넘지 못해 성공 응답이 안 나감 → 프로듀서가 재시도로 다시 보냄</li>
           </ul></li>
-        <li><b>epoch 이전 방식의 문제</b>
+        <li><b><code>acks=1</code></b>
           <ul>
-            <li>예전에는 팔로워가 재시작하면 자기 HW까지 잘라냄</li>
-            <li>팔로워 HW는 fetch 한 번만큼 늦어 커밋된 레코드까지 잘라 유실 · 로그 불일치가 생길 수 있었음 (KIP-101로 고침)</li>
+            <li>A에 쓰자마자 성공 응답을 받았으므로 그대로 유실</li>
           </ul></li>
       </ul>
+      <h3>HW로 잘라내던 예전 방식 (KIP-101)</h3>
+      <ul>
+        <li><b>예전에는 팔로워가 재시작하면 자기 HW까지 잘라냄</b>
+          <ul>
+            <li>팔로워 HW는 fetch 한 번만큼 늦음 (<a href="#c2">fetch와 HW</a>)</li>
+            <li>예: 리더 HW 5 · B HW 4일 때 B가 재시작하면 HW 4 뒤를 버려 커밋된 4가 사라짐</li>
+            <li>그 뒤 A가 죽어 B가 리더가 되면 커밋된 4가 유실되고, 복제본끼리 로그가 어긋날 수 있었음</li>
+          </ul></li>
+        <li><b>leader epoch로 바꿈</b>
+          <ul>
+            <li>잘라낼 위치를 자기 HW가 아니라 리더가 답한 epoch 끝으로 정함</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>돌아온 복제본은 자기 마지막 epoch가 리더 로그에서 끝난 위치를 받아 그 뒤를 잘라내고 다시 받는다</li>
+        <li>복제가 뒤처지거나 리더가 없는 상태를 운영에서 무엇으로 확인하나가 남는다</li>
+      </ul></div>
     </section>
 
     <section class="chapter">
       <h2>운영에서 볼 것</h2>
-      <h3>지표</h3>
-      <div class="table-wrap"><table>
-        <tr><th>지표</th><th>뜻</th><th>0이 아니면</th></tr>
-        <tr><td><code>UnderReplicatedPartitions</code></td><td><ul><li>ISR이 복제 계수보다 작은 파티션 수</li></ul></td><td><ul><li>팔로워가 느리거나 죽음</li></ul></td></tr>
-        <tr><td><code>UnderMinIsrPartitionCount</code></td><td><ul><li>ISR이 <code>min.insync.replicas</code>보다 작은 파티션 수</li></ul></td><td><ul><li><code>acks=all</code> 쓰기가 거절되는 중</li></ul></td></tr>
-        <tr><td><code>OfflinePartitionsCount</code></td><td><ul><li>리더가 없는 파티션 수</li></ul></td><td><ul><li>읽기 · 쓰기 모두 멈춤</li></ul></td></tr>
-        <tr><td><code>IsrShrinksPerSec</code> · <code>IsrExpandsPerSec</code></td><td><ul><li>ISR이 줄고 느는 횟수</li></ul></td><td><ul><li>자주 반복되면 팔로워 쪽 디스크 · 네트워크가 느린 것</li></ul></td></tr>
-      </table></div>
+      <h3>지표 (Kafka 4.4.0 문서 기준)</h3>
+      <ul>
+        <li><b><code>UnderReplicatedPartitions</code></b>
+          <ul>
+            <li>세는 것: ISR이 복제 계수보다 작은 파티션 수</li>
+            <li>0이 아니면: 팔로워가 느리거나 죽음</li>
+          </ul></li>
+        <li><b><code>UnderMinIsrPartitionCount</code></b>
+          <ul>
+            <li>세는 것: ISR이 <code>min.insync.replicas</code>보다 작은 파티션 수</li>
+            <li>0이 아니면: <code>acks=all</code> 쓰기가 거절되고 HW가 멈춤</li>
+          </ul></li>
+        <li><b><code>OfflinePartitionsCount</code></b>
+          <ul>
+            <li>세는 것: 리더가 없는 파티션 수</li>
+            <li>0이 아니면: 읽기 · 쓰기 모두 멈춤</li>
+          </ul></li>
+        <li><b><code>IsrShrinksPerSec</code> · <code>IsrExpandsPerSec</code></b>
+          <ul>
+            <li>세는 것: ISR이 줄고 느는 횟수</li>
+            <li>브로커 재시작 중: 정상 (줄었다가 다시 늘어남)</li>
+            <li>재시작 없이 반복: 팔로워 쪽 디스크 · 네트워크가 느린 것</li>
+          </ul></li>
+      </ul>
+      <h3>선호 리더</h3>
+      <ul>
+        <li><b>복제본 목록의 첫 번째 = 선호 리더</b>
+          <ul>
+            <li>장애 뒤 리더가 한 브로커로 몰리면, 선호 리더가 돌아왔을 때 리더를 되돌림</li>
+            <li><code>auto.leader.rebalance.enable</code>이 켜져 있으면 컨트롤러가 확인함</li><li>확인 주기: <code>leader.imbalance.check.interval.seconds</code> (기본 300초)</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>ISR 축소 · <code>min.insync.replicas</code> 미달 · 리더 없음을 지표 셋으로 본다</li>
+        <li>리더가 한 브로커로 몰리면 선호 리더로 되돌린다</li>
+      </ul></div>
+    </section>
 
-      <h3>설정</h3>
+    <section class="chapter">
+      <h2>설정 한눈에</h2>
+      <h3>복제 · ISR (Kafka 4.4.0)</h3>
       <div class="table-wrap"><table>
-        <tr><th>설정</th><th>기본값</th><th>설명</th></tr>
-        <tr><td><code>default.replication.factor</code></td><td>1</td><td><ul><li>토픽을 만들 때 복제 계수. 운영은 보통 3</li></ul></td></tr>
-        <tr><td><code>min.insync.replicas</code></td><td>1</td><td><ul><li><code>acks=all</code> 쓰기에 필요한 최소 ISR 크기. 복제 계수 3이면 보통 2</li></ul></td></tr>
-        <tr><td><code>replica.lag.time.max.ms</code></td><td>30초</td><td><ul><li>이 시간 동안 못 따라오면 ISR에서 빠짐</li></ul></td></tr>
-        <tr><td><code>unclean.leader.election.enable</code></td><td>false</td><td><ul><li>ISR · ELR이 모두 없을 때 ISR 밖 복제본을 리더로 쓸지</li></ul></td></tr>
-        <tr><td><code>auto.leader.rebalance.enable</code></td><td>true</td><td><ul><li>선호 리더로 리더를 되돌릴지</li></ul></td></tr>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>default.replication.factor</code></td><td><ul><li>기본값: 1</li><li>토픽을 만들 때 복제 계수</li><li>운영은 보통 3</li></ul></td></tr>
+        <tr><td><code>min.insync.replicas</code></td><td><ul><li>기본값: 1</li><li><code>acks=all</code> 쓰기와 HW 증가에 필요한 최소 ISR 크기</li><li>복제 계수 3이면 보통 2</li></ul></td></tr>
+        <tr><td><code>replica.lag.time.max.ms</code></td><td><ul><li>기본값: 30000 (30초)</li><li>이 시간 동안 못 따라오면 ISR에서 빠짐</li></ul></td></tr>
+        <tr><td><code>broker.session.timeout.ms</code></td><td><ul><li>기본값: 9000 (9초)</li><li>이 시간 동안 하트비트가 없으면 컨트롤러가 브로커를 펜싱</li></ul></td></tr>
       </table></div>
-      <ul class="figcap"><li>기본값은 Kafka 4.4.0 소스 태그의 설정 정의 기준</li></ul>
+      <h3>리더 선출 (Kafka 4.4.0)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>설정</th><th>하는 일</th></tr>
+        <tr><td><code>unclean.leader.election.enable</code></td><td><ul><li>기본값: false</li><li>남은 후보가 없을 때 ISR 밖 복제본을 리더로 쓸지</li></ul></td></tr>
+        <tr><td><code>auto.leader.rebalance.enable</code></td><td><ul><li>기본값: true</li><li>선호 리더로 리더를 되돌릴지</li></ul></td></tr>
+        <tr><td><code>leader.imbalance.check.interval.seconds</code></td><td><ul><li>기본값: 300 (초)</li><li>리더 쏠림을 확인하는 주기</li></ul></td></tr>
+      </table></div>
     </section>
 
     <section class="chapter">
       <h2>한 장 요약</h2>
-      <ul>
-        <li><b>복제</b>
+      <ol>
+        <li><b>복제 구성</b>
           <ul>
-            <li>팔로워가 리더에게 fetch로 가져감</li>
-            <li>HW는 ISR 중 가장 작은 LEO. 그 앞이 커밋된 레코드이고 컨슈머는 거기까지만 읽음</li>
+            <li>기본 설정에서 리더가 쓰기 · 읽기를 받고, 팔로워가 fetch로 따라옴</li>
+          </ul></li>
+        <li><b>fetch와 HW</b>
+          <ul>
+            <li>리더가 팔로워의 fetch 위치로 LEO를 알고 HW를 정해 fetch 응답으로 퍼뜨림</li>
           </ul></li>
         <li><b>ISR</b>
           <ul>
-            <li>HW 계산에서 기다려 주는 복제본</li>
-            <li><code>replica.lag.time.max.ms</code> 동안 못 따라오면 빠지고, 따라잡으면 돌아옴</li>
+            <li>HW는 ISR 중 가장 작은 LEO를 넘지 않고, 그 앞이 커밋된 레코드</li>
+            <li><code>replica.lag.time.max.ms</code> 동안 못 따라온 팔로워는 ISR에서 빠짐</li>
+            <li>ISR이 <code>min.insync.replicas</code>보다 작으면 <code>acks=all</code> 쓰기를 거절하고 HW가 멈춤</li>
           </ul></li>
         <li><b>리더 선출</b>
           <ul>
-            <li>ISR → (ISR이 비면) ELR → 없으면 멈춤</li>
-            <li>unclean을 켜야만 ISR 밖에서 뽑고, 그만큼 유실</li>
+            <li>ISR → ELR → 마지막 리더 (ELR 켜짐) → unclean을 켰을 때만 ISR 밖 → 없으면 멈춤</li>
+            <li><code>acks=all</code> 응답은 HW를 넘은 뒤라 응답한 레코드는 ISR · ELR에서 뽑힌 새 리더에도 있음</li>
           </ul></li>
         <li><b>leader epoch</b>
           <ul>
-            <li>리더가 바뀐 뒤 각 복제본이 "그 epoch가 어디서 끝났나"를 물어 어긋난 꼬리를 잘라내고 맞춤</li>
+            <li>돌아온 복제본이 자기 마지막 epoch의 끝을 리더에게 받아 어긋난 꼬리를 잘라냄</li>
           </ul></li>
-        <li><b>유실과의 관계</b>
+        <li><b>운영</b>
           <ul>
-            <li><code>acks=all</code>은 HW가 넘어야 응답 → 응답한 레코드는 ISR 전원에 있음</li>
-            <li>그래서 ISR에서 뽑힌 새 리더에도 있음. 설정 정리는 <a href="delivery-guarantee.html">유실 · 중복 · exactly-once</a></li>
+            <li><code>UnderMinIsrPartitionCount</code>가 0이 아니면 그 파티션들은 <code>acks=all</code> 쓰기 거절 · HW 정지</li>
+            <li><code>OfflinePartitionsCount</code>가 0이 아니면 그 파티션들은 읽기 · 쓰기 모두 멈춤</li>
           </ul></li>
-      </ul>
+      </ol>
+      <div class="next"><ul><li>acks · 멱등 프로듀서 · 오프셋 커밋으로 유실과 중복을 막는 방법은 <a href="../kafka/delivery-guarantee.html">유실 · 중복 · exactly-once</a></li></ul></div>
     </section>

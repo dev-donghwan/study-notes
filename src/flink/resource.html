@@ -1,0 +1,300 @@
+<!--
+title: Flink 리소스 구조
+description: TaskManager · JobManager 메모리를 이루는 칸, JVM이 거는 한도, 슬롯이 나누는 Managed Memory, Network Memory의 버퍼 풀
+lead: TaskManager에 준 메모리가 어떤 칸으로 나뉘고, JVM과 슬롯이 그 칸을 어떻게 묶고 나누는지 JobManager까지 따라간다.
+-->
+
+    <section class="chapter">
+      <h2 data-toc="TM 메모리 구성">TaskManager 메모리가 나뉘는 모양</h2>
+      <!--fig:v2-resource-layout-->
+      <div class="formula">Total Process Memory =<div class="rhs">JVM Metaspace + JVM Overhead + Total Flink Memory</div></div>
+      <div class="formula">Total Flink Memory =<div class="rhs">JVM Heap + Off-heap Memory</div></div>
+      <ul>
+        <li><b>Total Process Memory</b>
+          <ul>
+            <li>TaskManager(TM) JVM 프로세스 하나가 쓰는 메모리 전체다</li>
+            <li>TM: 서브태스크를 실행하는 워커 프로세스 (<a href="../flink/job-lifecycle.html#c1">전체 지도</a>)</li>
+            <li>서브태스크: 연산자의 병렬 인스턴스 하나 (<a href="../flink/job-lifecycle.html#c5">실행 그래프</a>)</li>
+            <li>컨테이너 배포에서는 컨테이너 메모리 크기로 준다</li>
+          </ul></li>
+        <li><b>Total Flink Memory</b>
+          <ul>
+            <li>Total Process Memory에서 JVM Metaspace · JVM Overhead를 뺀 메모리다</li>
+            <li>Flink가 칸으로 나눠 쓰는 몫이다</li>
+          </ul></li>
+        <li><b>JVM Heap</b>
+          <ul>
+            <li>자바 객체를 담는 힙이다</li>
+            <li>GC(가비지 컬렉션)가 이 영역을 정리한다</li>
+          </ul></li>
+        <li><b>Off-heap Memory</b>
+          <ul>
+            <li>힙 밖에 잡는 메모리라 GC 대상이 아니다</li>
+            <li>네 칸으로 나뉜다 (그림의 Managed Memory ~ Task Off-heap)</li>
+            <li>기본 설정에서는 대부분이 Managed Memory · Network Memory다</li>
+          </ul></li>
+        <li><b>그림의 칸 폭</b>
+          <ul>
+            <li>칸 폭은 실제 크기 비율과 무관하다</li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>TM 메모리 = JVM Metaspace · JVM Overhead + JVM Heap + Off-heap Memory</li>
+        <li>Managed · Network를 뺀 Framework · Task · JVM 칸이 각각 무엇을 담는지가 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="칸이 담는 것">Framework · Task · JVM 칸이 담는 것</h2>
+      <h3>Framework 칸과 Task 칸 (Flink 2.2 기본값)</h3>
+      <div class="table-wrap"><table>
+        <tr><th></th><th>Framework: Flink 프레임워크 몫</th><th>Task: 연산자 · 사용자 코드 몫</th></tr>
+        <tr><td>힙 칸</td><td><ul><li>Framework Heap</li><li>기본 128MB</li></ul></td><td><ul><li>Task Heap: 객체 · <a href="../flink/state-backend.html#c3">HashMap 상태 백엔드</a>의 상태</li><li>기본: 다른 칸을 빼고 남는 만큼</li></ul></td></tr>
+        <tr><td>힙 밖 칸</td><td><ul><li>Framework Off-heap</li><li>기본 128MB</li></ul></td><td><ul><li>Task Off-heap</li><li>기본 0</li></ul></td></tr>
+        <tr><td>바꾸는 때</td><td><ul><li>Flink 자체가 더 써야 한다고 확실할 때만</li></ul></td><td><ul><li>사용자 코드가 쓰는 만큼</li></ul></td></tr>
+      </table></div>
+      <h3>JVM 몫: JVM Metaspace와 JVM Overhead (공식 묶음 이름 없음, Flink 2.2 기본값)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>칸</th><th>담는 것</th><th>기본값</th></tr>
+        <tr><td>JVM Metaspace</td><td><ul><li>로드한 클래스의 메타데이터</li><li>jar · 커넥터 클래스가 많을수록 커짐</li></ul></td><td><ul><li>256MB</li></ul></td></tr>
+        <tr><td>JVM Overhead</td><td><ul><li>스레드 스택 · 코드 캐시 · GC 공간</li><li>다른 칸 계산 밖에서 힙 밖에 잡는 메모리의 여유분</li></ul></td><td><ul><li>Total Process Memory × 0.1</li><li>192MB ~ 1GB 안으로 자름</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>Framework 칸은 Flink 몫, Task 칸은 사용자 코드 몫, JVM 몫은 JVM 자체가 쓰는 메모리다</li>
+        <li>Managed · Network Memory까지 여덟 칸 각각에 JVM이 한도를 거는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>Framework와 Task는 크기를 나눈 이름일 뿐, 현재 힙 · 힙 밖 모두 실제로 격리되지 않는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>JVM이 거는 한도</h2>
+      <!--fig:v2-resource-limits-->
+      <h3>direct와 native</h3>
+      <ul>
+        <li>direct: 자바 코드가 <code>ByteBuffer.allocateDirect</code> 등으로 힙 밖에 잡아 JVM이 크기를 세는 메모리</li>
+        <li>native: Unsafe · C++ 라이브러리 · JVM 자신이 힙 밖에 잡아 direct 한도에 안 들어가는 메모리</li>
+        <li>Flink는 TM을 띄울 때 JVM 인자로 힙 · direct · metaspace에만 한도를 건다</li>
+        <li>native 칸은 정한 크기를 넘어도 JVM이 막지 않는다</li>
+      </ul>
+      <h3>Managed Memory와 Network Memory</h3>
+      <ul>
+        <li><b>Managed Memory</b>
+          <ul>
+            <li>Flink가 크기를 정해 RocksDB · 정렬 · Python 등에 나눠 주는 native 메모리</li>
+            <li>쓰는 쪽은 Flink에서 예약한 만큼만 쓰도록 되어 있다</li>
+            <li>RocksDB는 기본 설정에서 이 안에 든다</li>
+            <li>기본 설정: <code>memory.managed</code> true, <code>memory.fixed-per-slot</code> 없음</li>
+          </ul></li>
+        <li><b>Network Memory</b>
+          <ul>
+            <li>서브태스크 사이에 레코드를 담아 보내는 버퍼용 direct 메모리</li>
+            <li>Flink가 관리해 설정한 크기를 넘지 않는다</li>
+          </ul></li>
+      </ul>
+      <h3>한도를 넘으면</h3>
+      <div class="table-wrap"><table>
+        <tr><th>종류</th><th>보이는 것</th></tr>
+        <tr><td>힙</td><td><ul><li><code>OutOfMemoryError: Java heap space</code></li></ul></td></tr>
+        <tr><td>direct</td><td><ul><li><code>OutOfMemoryError: Direct buffer memory</code></li></ul></td></tr>
+        <tr><td>metaspace</td><td><ul><li><code>OutOfMemoryError: Metaspace</code></li></ul></td></tr>
+        <tr><td>native</td><td><ul><li>컨테이너 메모리를 넘으면 JVM 오류 없이 배포 환경이 컨테이너를 죽일 수 있음</li><li>쿠버네티스에서는 OOMKilled로 보임</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>JVM 인자 한도는 힙 · direct · metaspace에만 있고, native인 Managed Memory · JVM Overhead에는 없다</li>
+        <li>JVM이 막지 않는 Managed Memory를 Flink가 어떤 단위로 나눠 주는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>Framework · Task Off-heap은 native로 써도 크기 전체가 direct 한도에 더해진다</li>
+        <li>Network Memory는 시작할 때 크기 전부를 미리 잡아, 늘려도 <code>Direct buffer memory</code> 오류가 풀리지 않는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>슬롯이 나누는 것</h2>
+      <!--fig:v2-resource-slots-->
+      <ul>
+        <li><b>슬롯마다 나누는 것</b>
+          <ul>
+            <li>슬롯: TM 자원을 나눈 칸, 서브태스크가 놓이는 자리 (<a href="../flink/job-lifecycle.html#c6">슬롯</a>)</li>
+            <li>TM의 Managed Memory를 슬롯 수로 똑같이 나눈다 (예: 슬롯 2개면 ½씩)</li>
+            <li>슬롯 몫이 따로라 다른 잡의 서브태스크와 Managed Memory를 두고 다투지 않는다</li>
+            <li>한 슬롯에 든 서브태스크(소스 · map · 집계)끼리만 그 몫을 나눠 쓰고, 옆 슬롯 몫은 빌리지 않는다</li>
+          </ul></li>
+        <li><b>슬롯끼리 같이 쓰는 것</b>
+          <ul>
+            <li>CPU: 슬롯마다 격리하지 않는다</li>
+            <li>Task Heap: TM 하나가 JVM 하나라 같은 힙을 쓴다</li>
+            <li>Task Off-heap · Network Memory: 슬롯마다 나누지 않는다 (<a href="#c6">Network Memory의 버퍼 풀</a>)</li>
+          </ul></li>
+        <li><b>어느 슬롯 몫도 아닌 것</b>
+          <ul>
+            <li>Framework Heap · Framework Off-heap: 슬롯에 나눠 주지 않는 Flink 프레임워크 몫</li>
+            <li>JVM 몫: JVM 자체가 쓰는 메모리</li>
+          </ul></li>
+        <li><b>TM당 슬롯 수</b>
+          <ul>
+            <li>슬롯이 1개면 서브태스크 묶음 하나가 JVM 하나를 따로 쓴다</li>
+            <li>슬롯이 많으면 서브태스크가 JVM을 같이 써 TCP 연결 · heartbeat를 나눠 쓴다</li>
+            <li>필요한 슬롯 수 · TM 수는 <a href="../flink/job-lifecycle.html#c7">자원 확보</a>, 슬롯 수를 정하는 기준은 <a href="../flink/memory-config.html">메모리 설정</a></li>
+          </ul></li>
+      </ul>
+      <div class="sum"><ul>
+        <li>슬롯은 Managed Memory만 슬롯 수로 똑같이 나누고, 나머지 칸과 CPU는 나누지 않는다</li>
+        <li>슬롯 몫 안에서 누가 얼마씩 가져가는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>힙은 나뉘지 않아, 한 슬롯의 서브태스크가 힙을 많이 쓰면 다른 슬롯도 <code>OutOfMemoryError</code>를 맞을 수 있다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="Managed Memory 소비자">슬롯 몫을 쓰는 소비자</h2>
+      <h3>소비자 종류 (Flink 2.2)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>종류</th><th>쓰는 것</th></tr>
+        <tr><td><code>STATE_BACKEND</code></td><td><ul><li>스트리밍 RocksDB 상태 백엔드의 쓰기 버퍼 · 블록 캐시 · 인덱스 (<a href="../flink/rocksdb-internals.html#c4">RocksDB 메모리</a>)</li><li>ForSt 상태 백엔드도 기본 설정에서 같은 몫을 쓴다</li></ul></td></tr>
+        <tr><td><code>OPERATOR</code></td><td><ul><li>Flink 내장 알고리즘의 정렬 · 해시 테이블 · 중간 결과 캐시</li><li>배치 · 스트리밍 잡 모두 쓸 수 있다</li></ul></td></tr>
+        <tr><td><code>PYTHON</code></td><td><ul><li>Python UDF를 돌리는 Python 프로세스</li></ul></td></tr>
+      </table></div>
+      <h3>가중치로 나누기 (기본 OPERATOR:70 · STATE_BACKEND:70 · PYTHON:30)</h3>
+      <!--fig:v2-resource-weights-->
+      <ul>
+        <li>설정 키: <code>taskmanager.memory.managed.consumer-weights</code></li>
+        <li>슬롯에 실제로 있는 종류끼리만 가중치 비율로 나눈다</li>
+        <li>같은 종류의 소비자가 몇 개든 종류 하나로 센다</li>
+        <li>예: 집계가 RocksDB를 쓰고 map이 Python UDF면 STATE_BACKEND 70 : PYTHON 30</li>
+        <li>예: 집계만 RocksDB를 쓰면 슬롯 몫 전부가 STATE_BACKEND로 간다</li>
+      </ul>
+      <h3>소비자가 없는 슬롯</h3>
+      <ul>
+        <li>HashMap 상태는 Task Heap에 있어 STATE_BACKEND 몫을 받지 않는다</li>
+        <li>HashMap만 쓰고 OPERATOR · PYTHON 소비자도 없으면 슬롯 몫이 통째로 논다</li>
+        <li>모든 슬롯이 소비자 없이 HashMap만 쓰면 Total Flink Memory의 40%가 논다 (기본 비율 0.4)</li>
+        <li>Task Heap은 남는 만큼이라 노는 Managed Memory만큼 작아진다</li>
+        <li>Flink 문서는 HashMap이나 상태 없는 잡에 Managed Memory를 0으로 두라고 권한다</li>
+      </ul>
+      <div class="sum"><ul>
+        <li>슬롯 몫은 슬롯에 있는 소비자 종류끼리 가중치로 나눈다</li>
+        <li>슬롯이 나누지 않는 Network Memory는 서브태스크끼리 어떻게 나눠 쓰는지가 남는다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li><code>consumer-weights</code>를 직접 줄 때 빠뜨린 종류는 몫을 받지 못한다</li>
+        <li>빠뜨린 종류를 쓰는 잡은 메모리 할당에 실패할 수 있다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>Network Memory의 버퍼 풀</h2>
+      <!--fig:v2-resource-network-->
+      <h3>버퍼와 두 단계 풀</h3>
+      <ul>
+        <li><b>버퍼</b>
+          <ul>
+            <li>서브태스크 사이에 레코드를 묶어 보내는 가장 작은 단위, 메모리 세그먼트 한 칸</li>
+            <li>세그먼트 크기: <code>taskmanager.memory.segment-size</code> (기본 32KB)</li>
+            <li>버퍼를 채우고 내보내는 흐름은 <a href="../flink/dataflow.html#c1">데이터가 흐르는 길</a></li>
+          </ul></li>
+        <li><b><code>NetworkBufferPool</code></b>
+          <ul>
+            <li>TM마다 하나 있는, Network Memory 전체를 세그먼트로 나눈 고정 크기 풀</li>
+            <li>로컬 풀이 새로 생기면 <code>NetworkBufferPool</code>이 세그먼트를 풀끼리 다시 나눈다</li>
+            <li>그림은 세그먼트 칸 수를 줄여 그림</li>
+            <li>그림은 예를 TM 2개 · 병렬도 4로 늘려, 다른 TM의 집계 [2]로 보내는 길을 그림</li>
+          </ul></li>
+        <li><b><code>LocalBufferPool</code></b>
+          <ul>
+            <li>서브태스크가 버퍼를 꺼내 쓰는 풀</li>
+            <li>출력 쪽에는 서브태스크마다 하나 있다</li>
+            <li>입력 쪽에는 위 태스크마다 하나 있다 (Flink 문서의 input gate)</li>
+            <li>같은 TM 안에서 주고받을 때는 입력 풀을 거치지 않고 보내는 쪽 버퍼를 바로 읽는다</li>
+          </ul></li>
+      </ul>
+      <h3>로컬 풀이 받으려는 버퍼 수</h3>
+      <ul>
+        <li>채널: 상대 서브태스크 하나와 주고받는 연결</li>
+        <li>로컬 풀 하나 = <code>채널 수 × buffers-per-channel + floating-buffers-per-gate</code></li>
+        <li>병렬도가 크고 셔플(keyBy 등 재분배)이 많을수록 채널이 늘어 버퍼가 더 필요하다</li>
+        <li>두 설정 키의 접두어는 <code>taskmanager.network.memory.</code></li>
+      </ul>
+      <h3>모자랄 때와 많을 때</h3>
+      <div class="table-wrap"><table>
+        <tr><th>경우</th><th>일어나는 일</th></tr>
+        <tr><td>입력 풀이 모자람</td><td><ul><li>필수 버퍼를 못 받으면 태스크 실패</li><li><code>IOException: Insufficient number of network buffers</code></li><li>스트리밍은 <code>read-buffer.required-per-gate.max</code>를 안 주면 받으려는 수 전부가 필수</li></ul></td></tr>
+        <tr><td>출력 풀이 모자람</td><td><ul><li>받는 쪽마다 버퍼 1개로도 진행할 수 있음</li></ul></td></tr>
+        <tr><td>버퍼가 많음</td><td><ul><li>처리 중인 데이터가 늘어 정렬 체크포인트의 배리어가 늦게 도착 (<a href="../flink/checkpoint.html#c3">배리어 정렬</a>)</li><li><a href="../flink/checkpoint.html#c7">비정렬 체크포인트</a>는 크기가 커짐</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>서브태스크의 로컬 풀들이 TM 하나의 고정 풀에서 채널 수에 맞춰 세그먼트를 받아 간다</li>
+        <li>Managed · Network Memory가 레코드 처리용이라, 레코드를 처리하지 않는 JobManager의 모양이 남는다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2 data-toc="JM 메모리">JobManager에 같은 틀 대 보기</h2>
+      <!--fig:v2-resource-jm-->
+      <h3>TM 틀과 다른 점</h3>
+      <ul>
+        <li>JobManager(JM): 클러스터를 제어하는 프로세스 (Dispatcher · ResourceManager · 잡마다 JobMaster)</li>
+        <li>레코드를 처리하지 않아 Managed Memory · Network Memory가 없다</li>
+        <li>Off-heap Memory가 한 칸이라 Framework · Task로 나누지 않는다</li>
+        <li>direct 한도는 <code>jobmanager.memory.enable-jvm-direct-memory-limit</code>(기본 false)를 켤 때만 걸린다</li>
+        <li>TM은 direct 한도가 항상 걸리는 것과 다르다 (<a href="#c3">JVM이 거는 한도</a>)</li>
+      </ul>
+      <h3>JM 칸이 담는 것 (Flink 2.2)</h3>
+      <div class="table-wrap"><table>
+        <tr><th>칸</th><th>담는 것</th></tr>
+        <tr><td>JVM Heap</td><td><ul><li>기본값: 없음</li><li>Flink 프레임워크와 잡 제출 · 체크포인트 완료 콜백의 사용자 코드</li><li>필요한 크기는 주로 잡 수 · 잡 구조 · 이 사용자 코드에 달림</li></ul></td></tr>
+        <tr><td>Off-heap Memory</td><td><ul><li>기본값: 128MB</li><li>direct · native 전부 (Pekko 네트워크 통신 등 의존 라이브러리, 위 사용자 코드)</li></ul></td></tr>
+        <tr><td>JVM Metaspace</td><td><ul><li>기본값: 256MB</li><li>TM과 같음</li></ul></td></tr>
+        <tr><td>JVM Overhead</td><td><ul><li>기본값: Total Process Memory × 0.1 (192MB ~ 1GB 안으로 자름)</li><li>TM과 같음</li></ul></td></tr>
+      </table></div>
+      <div class="sum"><ul>
+        <li>어떤 칸이 있는지는 프로세스가 하는 일이 정해, 레코드를 처리하는 TM에만 Managed · Network Memory가 있다</li>
+        <li>컨테이너 배포에서 JVM 인자 한도가 없는 칸(native, 기본 설정의 JM direct)은 컨테이너 메모리가 마지막 한도다</li>
+      </ul></div>
+      <div class="warn"><ul>
+        <li>JM은 direct 한도가 기본으로 꺼져 있어 direct 누수가 컨테이너 메모리 초과로 나타날 수 있다</li>
+      </ul></div>
+    </section>
+
+    <section class="chapter">
+      <h2>한 장 요약</h2>
+      <ol>
+        <li><b>TM 메모리 구성</b>
+          <ul>
+            <li>JVM 몫 + JVM Heap + Off-heap Memory, 모두 여덟 칸</li>
+          </ul></li>
+        <li><b>칸이 담는 것</b>
+          <ul>
+            <li>Framework 칸은 Flink 몫, Task 칸은 사용자 코드 몫이다</li>
+            <li>JVM 몫은 클래스 메타데이터와 JVM 자체가 쓰는 메모리다</li>
+          </ul></li>
+        <li><b>JVM이 거는 한도</b>
+          <ul>
+            <li>JVM 인자 한도는 힙 · direct · metaspace에만 있다</li>
+            <li>native인 Managed Memory · JVM Overhead에는 없다</li>
+          </ul></li>
+        <li><b>슬롯이 나누는 것</b>
+          <ul>
+            <li>Managed Memory만 슬롯 수로 똑같이 나눈다</li>
+            <li>Task Heap · Task Off-heap · Network Memory · CPU는 슬롯끼리 같이 쓴다</li>
+          </ul></li>
+        <li><b>Managed Memory 소비자</b>
+          <ul>
+            <li>슬롯 몫을 있는 소비자 종류끼리 가중치로 나눈다</li>
+            <li>소비자가 하나도 없으면 몫이 논다</li>
+          </ul></li>
+        <li><b>Network Memory의 버퍼 풀</b>
+          <ul>
+            <li>TM 하나의 고정 풀에서 로컬 풀들이 세그먼트(기본 32KB)를 받아 간다</li>
+          </ul></li>
+        <li><b>JobManager에 같은 틀 대 보기</b>
+          <ul>
+            <li>레코드를 처리하지 않아 JVM Heap · Off-heap Memory 두 칸과 JVM 몫뿐이다</li>
+            <li>direct 한도는 기본으로 꺼져 있다</li>
+          </ul></li>
+      </ol>
+      <div class="next"><ul><li>칸 크기를 정하는 순서와 설정은 <a href="../flink/memory-config.html">메모리 설정</a></li></ul></div>
+    </section>

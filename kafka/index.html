@@ -24,12 +24,17 @@
     <a class="card" href="replication.html">
       <span class="no">1</span>
       <h3>복제와 ISR</h3>
-      <p class="kws"><span class="kw">fetch</span><span class="kw">LEO</span><span class="kw">HW</span><span class="kw">ISR</span><span class="kw">리더 선출</span><span class="kw">ELR</span><span class="kw">leader epoch</span></p>
+      <p class="kws"><span class="kw">ISR</span><span class="kw">HW</span><span class="kw">fetch</span><span class="kw">LEO</span><span class="kw">리더 선출</span><span class="kw">ELR</span><span class="kw">leader epoch</span><span class="kw">min.insync.replicas</span></p>
     </a>
     <a class="card" href="delivery-guarantee.html">
       <span class="no">2</span>
-      <h3>유실 · 중복 · exactly-once</h3>
-      <p class="kws"><span class="kw">acks</span><span class="kw">멱등 프로듀서</span><span class="kw">오프셋 커밋</span><span class="kw">inbox</span><span class="kw">outbox</span><span class="kw">트랜잭션</span><span class="kw">펜싱</span></p>
+      <h3>유실 막기</h3>
+      <p class="kws"><span class="kw">acks</span><span class="kw">min.insync.replicas</span><span class="kw">unclean 리더 선출</span><span class="kw">outbox</span><span class="kw">오프셋 커밋</span><span class="kw">at-least-once</span></p>
+    </a>
+    <a class="card" href="exactly-once.html">
+      <span class="no">3</span>
+      <h3>중복 없애기와 exactly-once</h3>
+      <p class="kws"><span class="kw">멱등 프로듀서</span><span class="kw">inbox</span><span class="kw">트랜잭션</span><span class="kw">read_committed</span><span class="kw">LSO</span><span class="kw">펜싱</span><span class="kw">exactly_once_v2</span></p>
     </a>
   </div>
 </main>

@@ -72,31 +72,46 @@ b, strong { font-weight: 700; }
 .doc-head p { color: var(--sub); margin-top: 8px; }
 .chapter {
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow);
-  padding: clamp(18px, 3vw, 32px); margin-top: 24px;
+  --pad: 16px;   /* 장 카드 · 안쪽 상자 · 표 칸 · 박스가 모두 쓰는 여백 하나 */
+  padding: var(--pad); margin-top: 24px;
 }
+.chapter > :last-child { margin-bottom: 0; }
 .chapter h2 { display: flex; align-items: center; gap: 12px; font-size: clamp(20px, 2.6vw, 24px); letter-spacing: -.4px; }
 .chapter h2 .no {
   flex: none; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 10px;
   background: var(--accbg); color: var(--acc); font-size: 16px; font-weight: 800;
 }
-.chapter .lead { color: var(--sub); margin: 6px 0 0 46px; font-size: 15px; }
-.chapter p { margin: 12px 0; }
-.chapter ul, .chapter ol { margin: 12px 0 12px 22px; }
-.chapter li { margin: 4px 0; }
-.chapter li ul { margin: 4px 0 4px 18px; }
+.chapter .lead { color: var(--sub); margin: 6px 0 0; font-size: 15px; }
+.chapter p { margin: var(--pad) 0; }
+.chapter ul, .chapter ol { margin: var(--pad) 0 var(--pad) 22px; }
+.chapter li { margin: 0; }
+.chapter li + li { margin-top: 4px; }
+.chapter li ul, .chapter li ol { margin: 4px 0 0 18px; }
 
-.fig { margin: 20px 0 8px; overflow-x: auto; border-radius: 12px; border: 1px solid var(--line); background: var(--figbg); }
+.fig { margin: 16px 0; overflow-x: auto; border-radius: 12px; border: 1px solid var(--line); background: var(--figbg); }
 .fig svg { display: block; width: 100%; height: auto; min-width: 680px; font-family: inherit; }
 .figcap { font-size: 13px; color: var(--sub); margin-bottom: 8px; }
 
-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 15px; }
-.table-wrap { overflow-x: auto; }
-th, td { border-bottom: 1px solid var(--line); padding: 10px 12px; text-align: left; vertical-align: top; }
+table { width: 100%; border-collapse: collapse; margin: 0; font-size: 15px; }
+.table-wrap { overflow-x: auto; margin: 16px 0; }
+th, td { border-bottom: 1px solid var(--line); padding: 10px 16px; text-align: left; vertical-align: top; }
 th { background: var(--soft); font-weight: 700; font-size: 14px; white-space: nowrap; }
 tr:last-child td { border-bottom: 0; }
 
-.note { background: var(--warnbg); border-left: 3px solid var(--warn); border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 16px 0; font-size: 15px; }
-.formula { background: var(--accbg); border-left: 3px solid var(--acc); border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 16px 0; font-weight: 600; }
+.note { background: var(--warnbg); border-left: 3px solid var(--warn); border-radius: 10px; padding: 16px; margin: 16px 0; font-size: 15px; }
+/* 장 끝 박스: 정리(초록) → 주의(노랑) → 다음 문서(회색). 이름표는 CSS가 붙인다 */
+.sum, .warn, .next { border-left: 3px solid; border-radius: 10px; padding: 16px; margin: 16px 0; font-size: 15px; }
+.sum { background: var(--okbg); border-left-color: var(--ok); }
+.warn { background: var(--warnbg); border-left-color: var(--warn); }
+.next { background: var(--soft); border-left-color: var(--sub); }
+.sum::before, .warn::before, .next::before { display: block; font-weight: 800; font-size: 13px; margin-bottom: 6px; }
+.sum::before { content: "정리"; color: var(--ok); }
+.warn::before { content: "주의"; color: var(--warn); }
+.next::before { content: "다음"; color: var(--sub); }
+.sum ul, .warn ul, .next ul { margin: 0 0 0 18px !important; }
+.sum li, .warn li, .next li { margin: 0 !important; }
+.sum li + li, .warn li + li, .next li + li { margin-top: 3px !important; }
+.formula { background: var(--accbg); border-left: 3px solid var(--acc); border-radius: 10px; padding: 16px; margin: 16px 0; font-weight: 600; }
 
 .pager { display: flex; justify-content: space-between; gap: 12px; margin-top: 28px; }
 .pager a { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; color: var(--ink); }
@@ -130,10 +145,24 @@ table.grouped td.child { padding-left: 30px; position: relative; color: var(--in
 table.grouped td.child::before { content: "└"; position: absolute; left: 13px; color: var(--sub); }
 
 .note ul, .formula ul { margin: 6px 0 0 18px !important; }
+.formula .rhs { margin: 4px 0 0 24px; }
 .note li { margin: 3px 0 !important; }
 
 /* 장 안 소제목: 앞 내용과 확실히 떨어지게 */
 .chapter h3 { font-size: 17px; margin: 32px 0 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+
+/* 소제목 = 안쪽 상자 (빌드가 h3 부터 다음 h3 앞까지 감싼다).
+   여백은 --pad 하나: 장 카드 ↔ 상자, 상자 ↔ 안의 그림 · 목록 · 박스, 표 칸 좌우가 모두 같다. 표만 상자 좌우 끝까지 채운다. */
+.sub { border: 1px solid var(--line); border-radius: 14px; background: var(--figbg); margin: var(--pad) 0; overflow: hidden; }
+.chapter .sub h3 { border-top: 0; padding: 10px var(--pad); font-size: 15px; color: var(--acc); background: var(--soft); border-bottom: 1px solid var(--line); }
+.chapter .sub > * { margin: var(--pad); }
+.chapter .sub > ul, .chapter .sub > ol { margin: var(--pad) var(--pad) var(--pad) calc(var(--pad) + 18px); }
+.chapter .sub > h3, .chapter .sub > .table-wrap, .chapter .sub > .fig { margin: 0; }
+.sub > .table-wrap + .table-wrap { border-top: 1px solid var(--line); }
+/* 상자 안의 그림도 표처럼 테두리 없이 좌우 끝까지. 뒤에 다른 블록이 오면 선 하나로 가른다 */
+.sub > .fig { background: transparent; border: 0; border-radius: 0; }
+.sub > .fig:not(:last-child) { border-bottom: 1px solid var(--line); }
+.sub > .fig + .table-wrap { border-top: 0; }
 
 /* 목차 규칙: 모든 목록은 한 줄에 하나 (번호 | 제목 | 설명). 순서 있는 목록만 번호(.no), "N편" · 태그 칩은 없음 */
 .cards .card { display: flex; align-items: center; gap: 20px; padding: 14px 20px; }
