@@ -5,7 +5,7 @@ LLM · 사람 모두 새 문서를 쓰기 전에 이 파일과 `STYLE.md`를 먼
 ## 구조
 | 경로 | 내용 |
 |---|---|
-| `src/site.json` | 홈 제목 · 소개 · 주제 순서 |
+| `src/site.json` | 홈 제목 · 주제 순서 |
 | `src/<주제>/series.json` | 주제 목록 + 문서 순서 (번호 · 이전/다음 링크가 여기서 나옴) |
 | `src/<주제>/<문서>.html` | 문서 원본. 머리말 주석 + `<section class="chapter">` 들만 |
 | `tools/figures_<주제>_<문서>.py` | 그림 모듈 (`FIGS = {"이름": 함수}`) |

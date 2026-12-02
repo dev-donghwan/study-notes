@@ -1,7 +1,6 @@
 {
   "title": "Java",
   "description": "Java 메모리 모델: 재정렬, happens-before, volatile, synchronized, final 필드, 안전한 공개",
-  "intro": "순차 일관성에서 출발해 happens-before로 스레드 사이의 가시성을 정하고, final 필드와 안전한 공개로 객체를 넘기는 방법까지 정리한다.",
   "hidden": false,
   "pages": [
     {

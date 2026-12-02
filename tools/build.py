@@ -188,7 +188,7 @@ def build_series(topic_dir, series, built):
                     f'      <h3>{pg["title"]}</h3>\n      <p class="kws">'
                     + "".join(f'<span class="kw">{k}</span>' for k in pg["keywords"]) + '</p>\n    </a>')
     built.append(write(f"{topic}/index.html", fill(
-        "topic.html", root="../", topic=series["title"], intro=series["intro"],
+        "topic.html", root="../", topic=series["title"],
         description=html.escape(series["description"], quote=True), rows="\n".join(rows))))
     return {topic_dir / p["file"] for p in pages}
 
@@ -239,7 +239,7 @@ def build():
     home.sort(key=lambda r: order.get(r[0], 999))
     rows = "\n".join(f'    <a class="card" href="{t}/index.html">\n      <h3>{s["title"]}</h3>\n'
                      f'      <p class="kws">{home_keywords(s)}</p>\n    </a>' for t, s in home)
-    built.append(write("index.html", fill("home.html", title=site["title"], intro=site["intro"],
+    built.append(write("index.html", fill("home.html", title=site["title"],
                                           description=html.escape(site["description"], quote=True), rows=rows)))
     lint(built)
     warn_long(built)

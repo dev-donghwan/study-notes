@@ -1,7 +1,6 @@
 {
   "title": "Flink",
   "description": "Flink 시리즈: 잡이 뜨는 과정부터 조인 · 싱크까지",
-  "intro": "잡이 뜨는 과정부터 결과를 한 번만 내보내기까지 순서대로 읽는다.",
   "pages": [
     {
       "file": "job-lifecycle.html",
